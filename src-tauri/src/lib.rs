@@ -9,6 +9,12 @@ use tauri::{
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
 extern "C" fn update_status(status: i32) {
+    if status == 5 {
+        if let Some(app) = APP.get() {
+            app.exit(0);
+        }
+        return;
+    }
     let title = match status {
         1 => "Kap2 · 框选",
         2 => "Kap2 · 启动中",

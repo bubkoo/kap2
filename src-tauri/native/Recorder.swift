@@ -60,13 +60,14 @@ private final class Recorder {
     private var picker: RegionPicker?
     private var session: Session?
     private var requestingPermission = false
+    private var quitWhenSaved = false
 
     private var recordingsDirectory: URL {
         URL.moviesDirectory.appending(path: "Kap2", directoryHint: .isDirectory)
     }
 
     func chooseRegion() {
-        guard picker == nil, session == nil, !requestingPermission else { return }
+        guard picker == nil, session == nil, !requestingPermission, !quitWhenSaved else { return }
         requestingPermission = true
         let audio = AudioSources(rawValue: kap2AudioPreferences())
         Task {
@@ -219,8 +220,12 @@ private final class Recorder {
             guard size > 0 else { throw CaptureError.emptyOutput }
             try FileManager.default.moveItem(at: session.temporaryURL, to: session.finalURL)
             self.session = nil
-            statusChanged?(0)
-            editor.showRecording(session.finalURL)
+            if quitWhenSaved {
+                statusChanged?(5)
+            } else {
+                statusChanged?(0)
+                editor.showRecording(session.finalURL)
+            }
         } catch {
             await fail(session, error)
         }
@@ -234,8 +239,18 @@ private final class Recorder {
     private func fail(_ session: Session, _ error: any Error) async {
         guard self.session === session, session.phase != .failed else { return }
         session.phase = .failed
-        if let stream = session.stream { try? await stream.stopCapture() }
-        try? FileManager.default.removeItem(at: session.temporaryURL)
+        if let stream = session.stream, !session.captureStopped {
+            do {
+                try await stream.stopCapture()
+                session.captureStopped = true
+            } catch {
+                // A failed stop is not evidence that the system writer released the file.
+            }
+        }
+        if session.stream == nil || session.captureStopped {
+            try? FileManager.default.removeItem(at: session.temporaryURL)
+        }
+        quitWhenSaved = false
         self.session = nil
         statusChanged?(0)
         if !CGPreflightScreenCaptureAccess() {
@@ -256,13 +271,9 @@ private final class Recorder {
 
     func canQuit() -> Bool {
         if session != nil {
-            let alert = NSAlert()
-            alert.messageText = "录制尚未结束"
-            alert.informativeText = "强制退出可能导致此段视频无法播放。若停止无响应，可以退出并保留暂存文件。"
-            alert.addButton(withTitle: "继续等待")
-            alert.addButton(withTitle: "退出 Kap2")
-            NSApp.activate(ignoringOtherApps: true)
-            return alert.runModal() == .alertSecondButtonReturn
+            quitWhenSaved = true
+            stop()
+            return false
         }
         picker?.finish(nil)
         return true
