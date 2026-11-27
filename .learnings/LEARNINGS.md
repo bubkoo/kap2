@@ -19,3 +19,11 @@ The installed app launched and showed Kap2's permission-recovery dialog on macOS
 Inspect the actual designated requirement with `codesign -d -r- Kap2.app`. The local ad-hoc bundle's requirement is a code-directory hash. A rebuilt bundle at the same path with the same bundle identifier can still need renewed recording permission. Reuse the exact signed bundle during a permission recovery and recording test series.
 
 When the Settings toggle and the app disagree, check the ScreenCapture request in the TCC unified log. Kap2's re-test explicitly reported `Failed to match existing code requirement`; toggling the existing entry did not resolve the identity mismatch. Replace the stale entry with the exact signed bundle under test.
+
+## [LRN-20261128-003] Keep SCRecordingOutput alive through system-driven stop
+
+- **Category**: best_practice
+- **Status**: applied
+- **Area**: macOS recording
+
+The ScreenCaptureKit unified log showed the system status item requesting stop, followed by `SCRecordingOutput dealloc` and deregistration before the writer's finish callback arrived. Retain the output in the active session and handle a successful system-driven finish by stopping the stream before publishing the file.

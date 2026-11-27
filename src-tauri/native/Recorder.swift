@@ -110,6 +110,7 @@ private final class Recorder {
         let output = SCRecordingOutput(configuration: outputConfig, delegate: delegate)
         try stream.addRecordingOutput(output)
         session.stream = stream
+        session.output = output
         session.delegate = delegate
 
         try await stream.startCapture()
@@ -135,6 +136,10 @@ private final class Recorder {
             statusChanged?(3)
             return
         }
+        stopCapture(session, stream: stream)
+    }
+
+    private func stopCapture(_ session: Session, stream: SCStream) {
         session.phase = .stopping
         statusChanged?(4)
         Task {
@@ -157,12 +162,13 @@ private final class Recorder {
 
     func outputFinished(_ id: UUID) async {
         guard let session, session.id == id, session.phase != .failed else { return }
-        guard session.phase == .stopping else {
-            await fail(session, CaptureError.unexpectedStop)
-            return
-        }
         session.outputFinished = true
-        await saveWhenReady(session)
+        if session.phase == .stopping {
+            await saveWhenReady(session)
+        } else if let stream = session.stream {
+            // macOS can finish the recording output from its system status item.
+            stopCapture(session, stream: stream)
+        }
     }
 
     private func saveWhenReady(_ session: Session) async {
@@ -246,6 +252,7 @@ private final class Session {
     let temporaryURL: URL
     let finalURL: URL
     var stream: SCStream?
+    var output: SCRecordingOutput?
     var delegate: CaptureDelegate?
     var phase = Phase.starting
     var captureStarted = false
@@ -290,12 +297,10 @@ private final class CaptureDelegate: NSObject, SCStreamDelegate, SCRecordingOutp
 private enum CaptureError: LocalizedError {
     case displayUnavailable
     case emptyOutput
-    case unexpectedStop
 
     var errorDescription: String? {
         switch self {
         case .displayUnavailable: "所选显示器已断开或无法录制。"
-        case .unexpectedStop: "屏幕采集提前结束。请重新录制。"
         case .emptyOutput: "录制未生成可保存的视频。请重新录制。"
         }
     }
