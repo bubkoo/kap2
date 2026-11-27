@@ -8,6 +8,24 @@ func kap2SetStatusCallback(_ callback: @escaping @convention(c) (Int32) -> Void)
     Recorder.shared.statusChanged = callback
 }
 
+private let audioPreferencesKey = "recordingAudioSources"
+
+@_cdecl("kap2_audio_preferences")
+func kap2AudioPreferences() -> Int32 {
+    Int32(clamping: UserDefaults.standard.integer(forKey: audioPreferencesKey))
+}
+
+@_cdecl("kap2_set_audio_preferences")
+func kap2SetAudioPreferences(_ sources: Int32) {
+    UserDefaults.standard.set(Int(sources), forKey: audioPreferencesKey)
+}
+
+private struct AudioSources: OptionSet {
+    let rawValue: Int32
+    static let system = Self(rawValue: 1)
+    static let microphone = Self(rawValue: 2)
+}
+
 @_cdecl("kap2_choose_region")
 @MainActor
 func kap2ChooseRegion() {
@@ -50,16 +68,33 @@ private final class Recorder {
     func chooseRegion() {
         guard picker == nil, session == nil, !requestingPermission else { return }
         requestingPermission = true
-        defer { requestingPermission = false }
+        let audio = AudioSources(rawValue: kap2AudioPreferences())
+        Task {
+            defer { requestingPermission = false }
+            await preparePicker(audio: audio)
+        }
+    }
+
+    private func preparePicker(audio: AudioSources) async {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             showPermissionHelp()
             return
         }
 
+        if audio.contains(.microphone) {
+            let status = AVCaptureDevice.authorizationStatus(for: .audio)
+            let allowed = status == .authorized
+            let granted = status == .notDetermined ? await AVCaptureDevice.requestAccess(for: .audio) : allowed
+            guard granted else {
+                showPermissionHelp(microphone: true)
+                return
+            }
+        }
+
         let picker = RegionPicker { [weak self] region in
             guard let self else { return }
             self.picker = nil
-            if let region { self.start(region) } else { self.statusChanged?(0) }
+            if let region { self.start(region, audio: audio) } else { self.statusChanged?(0) }
         }
         self.picker = picker
         statusChanged?(1)
@@ -67,7 +102,7 @@ private final class Recorder {
         picker.show()
     }
 
-    private func start(_ region: CaptureRegion) {
+    private func start(_ region: CaptureRegion, audio: AudioSources) {
         let id = UUID()
         let date = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
             .replacingOccurrences(of: ":", with: "-")
@@ -79,14 +114,14 @@ private final class Recorder {
         statusChanged?(2)
         Task {
             do {
-                try await startCapture(region, session: session)
+                try await startCapture(region, audio: audio, session: session)
             } catch {
                 await fail(session, error)
             }
         }
     }
 
-    private func startCapture(_ region: CaptureRegion, session: Session) async throws {
+    private func startCapture(_ region: CaptureRegion, audio: AudioSources, session: Session) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else {
             throw CaptureError.displayUnavailable
@@ -100,6 +135,9 @@ private final class Recorder {
         config.height = max(2, Int((region.rect.height * scale).rounded(.down)) / 2 * 2)
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.showsCursor = true
+        config.capturesAudio = audio.contains(.system)
+        config.captureMicrophone = audio.contains(.microphone)
+        config.excludesCurrentProcessAudio = true
 
         try FileManager.default.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
         let delegate = CaptureDelegate(id: session.id)
@@ -223,15 +261,17 @@ private final class Recorder {
         return true
     }
 
-    private func showPermissionHelp() {
+    private func showPermissionHelp(microphone: Bool = false) {
         let alert = NSAlert()
-        alert.messageText = "允许 Kap2 录制屏幕"
-        alert.informativeText = "请在系统设置的「隐私与安全性」中允许 Kap2 录制屏幕，然后重启 Kap2。"
+        alert.messageText = microphone ? "允许 Kap2 使用麦克风" : "允许 Kap2 录制屏幕"
+        alert.informativeText = microphone
+            ? "请在系统设置的「隐私与安全性 → 麦克风」中允许 Kap2，或关闭「麦克风」后重新开始录制。"
+            : "请在系统设置的「隐私与安全性」中允许 Kap2 录制屏幕，然后重启 Kap2。"
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "稍后")
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(microphone ? "Microphone" : "ScreenCapture")") {
             NSWorkspace.shared.open(url)
         }
     }

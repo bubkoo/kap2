@@ -23,10 +23,25 @@ extern "C" fn update_status(status: i32) {
 
 unsafe extern "C" {
     fn kap2_set_status_callback(callback: extern "C" fn(i32));
+    fn kap2_audio_preferences() -> i32;
+    fn kap2_set_audio_preferences(sources: i32);
     fn kap2_choose_region();
     fn kap2_stop_recording();
     fn kap2_open_recordings();
     fn kap2_can_quit() -> bool;
+}
+
+#[tauri::command]
+fn audio_preferences() -> i32 {
+    // UserDefaults supports concurrent reads and writes.
+    unsafe { kap2_audio_preferences() }
+}
+
+#[tauri::command]
+fn set_audio_preferences(system: bool, microphone: bool) -> i32 {
+    let sources = i32::from(system) | (i32::from(microphone) << 1);
+    unsafe { kap2_set_audio_preferences(sources) };
+    sources
 }
 
 #[tauri::command]
@@ -50,6 +65,8 @@ fn open_recordings(app: tauri::AppHandle) -> Result<(), String> {
 pub fn run() {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            audio_preferences,
+            set_audio_preferences,
             choose_region,
             stop_recording,
             open_recordings

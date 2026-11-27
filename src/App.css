@@ -82,3 +82,27 @@ p[role="alert"] {
   font-size: 12px;
   margin-bottom: 0;
 }
+
+.audio-options {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.audio-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  padding: 9px 12px;
+  border-radius: 20px;
+  border: 1px solid #ffffff1a;
+  background: #28282e;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.audio-options input {
+  margin: 0;
+  accent-color: #dfd2ff;
+}
