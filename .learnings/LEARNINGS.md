@@ -9,3 +9,11 @@
 Use `xcrun swiftc -emit-library -static` to build the capture bridge for the same macOS deployment target as the app. The Mach-O link resolves Swift and Apple framework dependencies with the macOS SDK Swift library search path. Running capture inside Kap2 puts the permission request and app identity in one process and avoids delivering a separate architecture-specific helper.
 
 The installed app launched and showed Kap2's permission-recovery dialog on macOS 26.5.2. Screen recording after granting permission still requires verification.
+
+## [LRN-20261128-002] Keep one signed bundle for permission recovery and capture QA
+
+- **Category**: best_practice
+- **Status**: applied
+- **Area**: macOS recording
+
+Inspect the actual designated requirement with `codesign -d -r- Kap2.app`. The local ad-hoc bundle's requirement is a code-directory hash. A rebuilt bundle at the same path with the same bundle identifier can still need renewed recording permission. Reuse the exact signed bundle during a permission recovery and recording test series.

@@ -26,7 +26,10 @@ final class RegionPicker {
             window.setFrame(screen.frame, display: false)
             window.isOpaque = false
             window.backgroundColor = .clear
-            window.level = .screenSaver
+            window.title = "Kap2 框选录制区域"
+            window.setAccessibilityLabel(window.title)
+            // Keep the menu bar available so it can also cancel selection.
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.isReleasedWhenClosed = false
             let view = SelectionView(frame: CGRect(origin: .zero, size: screen.frame.size))
@@ -34,6 +37,9 @@ final class RegionPicker {
                 self?.finish(rect.map { CaptureRegion(displayID: displayID, rect: $0) })
             }
             window.contentView = view
+            view.setAccessibilityElement(true)
+            view.setAccessibilityRole(.group)
+            view.setAccessibilityLabel("拖动选择录制区域，按 Esc 取消")
             window.initialFirstResponder = view
             windows.append(window)
             if screen.frame.contains(mouse) {
