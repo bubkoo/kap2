@@ -27,3 +27,11 @@ When the Settings toggle and the app disagree, check the ScreenCapture request i
 - **Area**: macOS recording
 
 The ScreenCaptureKit unified log showed the system status item requesting stop, followed by `SCRecordingOutput dealloc` and deregistration before the writer's finish callback arrived. Retain the output in the active session and handle a successful system-driven finish by stopping the stream before publishing the file.
+
+## [LRN-20261128-004] Round GIF cumulative timestamps
+
+- **Category**: best_practice
+- **Status**: applied
+- **Area**: macOS export
+
+GIF stores each frame delay in centiseconds. Rounding 24 identical 1/12-second delays yielded 1.92 seconds for a 2-second range. Derive each delay from adjacent rounded cumulative boundaries. The same 24-frame test then measured 2.000 seconds with matching first and last sampled colors.

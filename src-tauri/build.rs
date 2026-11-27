@@ -1,7 +1,12 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    let sources = ["native/RegionPicker.swift", "native/Recorder.swift"];
+    let sources = [
+        "native/RegionPicker.swift",
+        "native/Recorder.swift",
+        "native/Editor.swift",
+        "native/VideoExport.swift",
+    ];
     for source in sources {
         println!("cargo:rerun-if-changed={source}");
     }

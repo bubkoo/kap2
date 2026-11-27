@@ -38,6 +38,7 @@ private final class Recorder {
 
     var statusChanged: ((Int32) -> Void)?
 
+    private lazy var editor = Editor()
     private var picker: RegionPicker?
     private var session: Session?
     private var requestingPermission = false
@@ -179,7 +180,7 @@ private final class Recorder {
             try FileManager.default.moveItem(at: session.temporaryURL, to: session.finalURL)
             self.session = nil
             statusChanged?(0)
-            NSWorkspace.shared.activateFileViewerSelecting([session.finalURL])
+            editor.showRecording(session.finalURL)
         } catch {
             await fail(session, error)
         }
