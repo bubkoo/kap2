@@ -153,7 +153,7 @@ private final class Recorder {
         session.delegate = delegate
 
         try await stream.startCapture()
-        guard self.session === session, session.phase == .starting else { return }
+        guard self.session === session else { return }
         session.captureStarted = true
         stopWhenReady(session)
     }
@@ -169,7 +169,9 @@ private final class Recorder {
     }
 
     private func stopWhenReady(_ session: Session) {
-        guard session.captureStarted, session.outputStarted else { return }
+        guard session.phase == .starting || session.phase == .recording else { return }
+        // ScreenCaptureKit can start writing before the stream start completion returns.
+        guard session.outputStarted || (session.stopRequested && session.captureStarted) else { return }
         session.phase = .recording
         guard session.stopRequested, let stream = session.stream else {
             statusChanged?(3)
@@ -253,9 +255,14 @@ private final class Recorder {
     }
 
     func canQuit() -> Bool {
-        guard session == nil else {
-            showAlert("录制尚未结束", detail: "请从菜单栏停止录制，等待文件保存后再退出。")
-            return false
+        if session != nil {
+            let alert = NSAlert()
+            alert.messageText = "录制尚未结束"
+            alert.informativeText = "强制退出可能导致此段视频无法播放。若停止无响应，可以退出并保留暂存文件。"
+            alert.addButton(withTitle: "继续等待")
+            alert.addButton(withTitle: "退出 Kap2")
+            NSApp.activate(ignoringOtherApps: true)
+            return alert.runModal() == .alertSecondButtonReturn
         }
         picker?.finish(nil)
         return true

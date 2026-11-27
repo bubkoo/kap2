@@ -35,3 +35,11 @@ The ScreenCaptureKit unified log showed the system status item requesting stop, 
 - **Area**: macOS export
 
 GIF stores each frame delay in centiseconds. Rounding 24 identical 1/12-second delays yielded 1.92 seconds for a 2-second range. Derive each delay from adjacent rounded cumulative boundaries. The same 24-frame test then measured 2.000 seconds with matching first and last sampled colors.
+
+## [LRN-20261128-005] Do not require both ScreenCaptureKit start signals to stop
+
+- **Category**: best_practice
+- **Status**: pending runtime validation
+- **Area**: macOS recording
+
+During dual-audio capture the recording output reported start and the file grew, but no stop call reached ScreenCaptureKit. The recorder had gated stop on both the stream start completion and output-start callback. The writer's start signal is sufficient to permit stopping. Provide a user-confirmed escape hatch if framework finalization remains unresponsive.
