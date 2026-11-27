@@ -1,10 +1,84 @@
 :root {
-  color-scheme: light dark;
-  font-family: system-ui, sans-serif;
+  color-scheme: dark;
+  font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color: #f4f4f6;
+  background: #17171a;
+  font-synthesis: none;
+}
+
+body {
+  margin: 0;
 }
 
 main {
-  max-width: 32rem;
-  margin: 12vh auto;
-  padding: 0 1.5rem;
+  padding: 18px 22px 22px;
+}
+
+header,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+header {
+  margin-bottom: 16px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.035em;
+}
+
+.record-mark {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fa707b;
+  box-shadow: 0 0 0 4px #fa707b2a;
+  margin: 0 4px;
+}
+
+button {
+  min-height: 40px;
+  border: 1px solid #ffffff1a;
+  border-radius: 22px;
+  background: #28282e;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #36363e;
+}
+
+button:focus-visible {
+  outline: 2px solid #c3acff;
+  outline-offset: 2px;
+}
+
+.primary {
+  width: 100%;
+  min-height: 47px;
+  margin-bottom: 9px;
+  color: #201929;
+  background: #dfd2ff;
+}
+
+.primary:hover {
+  background: #efe7ff;
+}
+
+.actions > button {
+  flex: 1;
+}
+
+p[role="alert"] {
+  color: #ffa8ae;
+  font-size: 12px;
+  margin-bottom: 0;
 }

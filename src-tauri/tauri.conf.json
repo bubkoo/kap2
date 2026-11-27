@@ -12,9 +12,13 @@
   "app": {
     "windows": [
       {
-        "title": "kap2",
-        "width": 800,
-        "height": 600
+        "label": "main",
+        "title": "Kap2",
+        "width": 318,
+        "height": 237,
+        "resizable": false,
+        "maximizable": false,
+        "theme": "Dark"
       }
     ],
     "security": {
