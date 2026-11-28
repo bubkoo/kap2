@@ -47,3 +47,11 @@ During dual-audio capture the recording output reported start and the file grew,
 On this host, terminating the app process did not terminate its ScreenCaptureKit writer. `lsof` showed `replayd` retaining the temporary MP4 and file size continued increasing. Verify both the writer handle and file growth. App quit should request normal stop and wait for finalization before exiting.
 
 A system-driven stop can finalize the output before `SCStreamDelegate` reports `systemStoppedStream (-3821)`. Treat the latter as a confirmed stream stop. Sending a second stop from generic failure cleanup can yield `-3808` and leave a fully decodable recording unpublished. Wait for both terminal events in either order.
+
+## [LRN-20261128-006] Separate fixed first-frame GIF cost from sampled frames
+
+- **Category**: best_practice
+- **Status**: applied
+- **Area**: GIF export
+
+Scaling the entire sampled file by frame count overestimated one static clip by 137.10%. Encoding one first frame with the same writer and scaling only the remaining bytes reduced the error to 4.89%. The cost stayed within the 49-frame estimate budget across the six benchmark runs.

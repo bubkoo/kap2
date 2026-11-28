@@ -14,6 +14,12 @@ final class Editor: NSWindowController {
     private let exportGIF = NSButton()
     private let cancelExport = NSButton()
     private let exportStatus = NSTextField(labelWithString: "")
+    private let gifSize = NSPopUpButton()
+    private let gifFPS = NSPopUpButton()
+    private let gifEstimate = NSTextField(labelWithString: "正在加载…")
+    private let gifSizes = [240, 360, 480, 720, 1080]
+    private let gifFrameRates = [6, 8, 12, 16, 20, 25]
+    private var estimateTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
     private var selectingDestination = false
     private var source: URL?
@@ -28,7 +34,7 @@ final class Editor: NSWindowController {
         )
         super.init(window: window)
         window.title = "Kap2 · 编辑录制"
-        window.minSize = NSSize(width: 480, height: 420)
+        window.minSize = NSSize(width: 480, height: 480)
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
         window.isReleasedWhenClosed = false
@@ -56,10 +62,30 @@ final class Editor: NSWindowController {
         let exportActions = NSStackView(views: [playback, exportMP4, exportGIF, cancelExport])
         exportActions.spacing = 8
         exportStatus.maximumNumberOfLines = 2
+        gifSize.addItems(withTitles: gifSizes.map { "\($0) px" })
+        gifSize.selectItem(at: gifSizes.firstIndex(of: 720) ?? 0)
+        gifSize.setAccessibilityLabel("GIF 最长边")
+        gifFPS.addItems(withTitles: gifFrameRates.map { "\($0) fps" })
+        gifFPS.selectItem(at: gifFrameRates.firstIndex(of: 12) ?? 0)
+        gifFPS.setAccessibilityLabel("GIF 帧率")
+        for popup in [gifSize, gifFPS] {
+            popup.target = self
+            popup.action = #selector(gifSettingsChanged)
+        }
+        let gifOptions = NSStackView(views: [
+            NSTextField(labelWithString: "GIF 最长边"), gifSize,
+            NSTextField(labelWithString: "帧率"), gifFPS
+        ])
+        gifOptions.alignment = .centerY
+        gifOptions.spacing = 8
+        gifEstimate.textColor = .secondaryLabelColor
+        gifEstimate.maximumNumberOfLines = 2
         let controls = NSStackView(views: [
             row("播放位置", playhead, position),
             row("起点", start, inTime),
             row("终点", end, outTime),
+            gifOptions,
+            gifEstimate,
             exportActions,
             exportStatus
         ])
@@ -119,6 +145,8 @@ final class Editor: NSWindowController {
     required init?(coder: NSCoder) { nil }
 
     func showRecording(_ url: URL) {
+        estimateTask?.cancel()
+        gifEstimate.stringValue = "正在加载…"
         source = url
         if exportTask == nil { exportStatus.stringValue = "" }
         let asset = AVURLAsset(url: url)
@@ -153,11 +181,46 @@ final class Editor: NSWindowController {
                 }
                 end.doubleValue = length
                 updateRange()
+                scheduleGIFEstimate()
                 refreshExportActions()
             } catch {
                 if player.currentItem === item {
                     outTime.stringValue = "无法加载视频"
                 }
+            }
+        }
+    }
+
+    private var gifSettings: GIFSettings {
+        GIFSettings(longestSide: gifSizes[gifSize.indexOfSelectedItem],
+                    fps: gifFrameRates[gifFPS.indexOfSelectedItem])
+    }
+
+    @objc private func gifSettingsChanged() {
+        scheduleGIFEstimate()
+    }
+
+    private func scheduleGIFEstimate() {
+        let previous = estimateTask
+        previous?.cancel()
+        guard let source, duration > 0, window?.isVisible == true else { return }
+        let range = CMTimeRange(start: time(start.doubleValue), end: time(end.doubleValue))
+        let settings = gifSettings
+        gifEstimate.stringValue = "正在预估 GIF…"
+        let debounceUntil = ContinuousClock.now.advanced(by: .milliseconds(240))
+        estimateTask = Task { [weak self] in
+            await previous?.value
+            do {
+                try Task.checkCancellation()
+                try await Task.sleep(until: debounceUntil, clock: .continuous)
+                try Task.checkCancellation()
+                let bytes = try await VideoExport.estimateGIF(source: source, range: range, settings: settings)
+                try Task.checkCancellation()
+                let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                self?.gifEstimate.stringValue = "GIF 约 \(formatted)"
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.gifEstimate.stringValue = "暂时无法预估 GIF，调整设置后重试。"
             }
         }
     }
@@ -183,6 +246,7 @@ final class Editor: NSWindowController {
     private func save(_ format: VideoExport) {
         guard let source, let window, duration > 0, exportTask == nil, !selectingDestination else { return }
         let range = CMTimeRange(start: time(start.doubleValue), end: time(end.doubleValue))
+        let settings = gifSettings
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.contentType]
         panel.canCreateDirectories = true
@@ -193,13 +257,13 @@ final class Editor: NSWindowController {
             guard let self else { return }
             self.selectingDestination = false
             if response == .OK, let destination = panel.url {
-                self.export(format, source: source, destination: destination, range: range)
+                self.export(format, source: source, destination: destination, range: range, settings: settings)
             }
             self.refreshExportActions()
         }
     }
 
-    private func export(_ format: VideoExport, source: URL, destination: URL, range: CMTimeRange) {
+    private func export(_ format: VideoExport, source: URL, destination: URL, range: CMTimeRange, settings: GIFSettings) {
         exportStatus.stringValue = "正在导出 \(format.rawValue.uppercased())…"
         exportTask = Task {
             defer {
@@ -207,7 +271,7 @@ final class Editor: NSWindowController {
                 refreshExportActions()
             }
             do {
-                try await format.write(source: source, destination: destination, range: range)
+                try await format.write(source: source, destination: destination, range: range, gifSettings: settings)
                 exportStatus.stringValue = "已导出 \(destination.lastPathComponent)"
             } catch {
                 exportStatus.stringValue = Task.isCancelled ? "已取消导出" : "导出失败：\(error.localizedDescription)"
@@ -231,6 +295,7 @@ final class Editor: NSWindowController {
     }
 
     @objc private func windowClosing() {
+        estimateTask?.cancel()
         player.pause()
     }
 
@@ -248,6 +313,7 @@ final class Editor: NSWindowController {
         }
         player.pause()
         updateRange()
+        scheduleGIFEstimate()
         seek(to: slider.doubleValue)
     }
 
