@@ -1,7 +1,8 @@
 import AVFoundation
 
 enum RecordingJoin {
-    static func write(_ segments: [URL], to destination: URL) async throws {
+    static func write(_ segments: [URL], to destination: URL,
+                      progress: @escaping @Sendable (Double) async -> Void = { _ in }) async throws {
         let composition = AVMutableComposition()
         var cursor = CMTime.zero
         var destinationTracks: [AVMediaType: [AVMutableCompositionTrack]] = [:]
@@ -55,6 +56,13 @@ enum RecordingJoin {
         }
         writer.audioMix = mix
         writer.shouldOptimizeForNetworkUse = true
+        let states = writer.states(updateInterval: 1)
+        let monitor = Task {
+            for await state in states {
+                if case let .exporting(value) = state { await progress(value.fractionCompleted) }
+            }
+        }
+        defer { monitor.cancel() }
         do {
             try await writer.export(to: destination, as: .mp4)
         } catch {

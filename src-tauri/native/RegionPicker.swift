@@ -148,7 +148,8 @@ final class RegionPicker: NSObject {
                                          y: screen.visibleFrame.minY + 35))
         }
         toolbar = panel
-        panel.orderFrontRegardless()
+        panel.initialFirstResponder = modeControl
+        panel.makeKeyAndOrderFront(nil)
     }
 
     private func selectDisplay(_ id: CGDirectDisplayID) {

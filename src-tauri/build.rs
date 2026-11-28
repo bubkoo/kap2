@@ -8,6 +8,8 @@ fn main() {
         "native/RecordingJoin.swift",
         "native/Editor.swift",
         "native/RecordingLibrary.swift",
+        "native/RecordingRecovery.swift",
+        "native/RecoveryWindow.swift",
         "native/LibraryWindow.swift",
         "native/CropPreview.swift",
         "native/VideoExport.swift",

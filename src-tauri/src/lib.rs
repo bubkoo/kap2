@@ -1,7 +1,13 @@
-use std::{ffi::CString, sync::OnceLock};
+use std::{
+    ffi::CString,
+    sync::{
+        OnceLock,
+        atomic::{AtomicI32, Ordering},
+    },
+};
 
 use tauri::{
-    ActivationPolicy, Manager,
+    ActivationPolicy, Emitter, Manager,
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
@@ -13,12 +19,35 @@ struct RecordingMenu {
 }
 
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+static STATUS: AtomicI32 = AtomicI32::new(0);
+
+fn status_name(status: i32) -> &'static str {
+    match status {
+        1 => "selecting",
+        2 => "starting",
+        3 => "recording",
+        4 => "saving",
+        6 => "paused",
+        7 => "pausing",
+        8 => "resuming",
+        9 => "recovery",
+        10 => "stopping",
+        11 => "stop-delayed",
+        12 => "save-delayed",
+        13 => "pause-delayed",
+        14 => "start-delayed",
+        _ => "idle",
+    }
+}
 
 extern "C" fn update_status(status: i32) {
     if status == 5 {
         if let Some(app) = APP.get() {
             app.exit(0);
         }
+        return;
+    }
+    if STATUS.swap(status, Ordering::Relaxed) == status {
         return;
     }
     let title = match status {
@@ -29,6 +58,12 @@ extern "C" fn update_status(status: i32) {
         6 => "Kap2 · Paused",
         7 => "Kap2 · Pausing",
         8 => "Kap2 · Resuming",
+        9 => "Kap2 · Recovery Available",
+        10 => "Kap2 · Stopping",
+        11 => "Kap2 · Stop Delayed",
+        12 => "Kap2 · Save Delayed",
+        13 => "Kap2 · Pause Delayed",
+        14 => "Kap2 · Start Delayed",
         _ => "Kap2",
     };
     if let Some(app) = APP.get() {
@@ -36,7 +71,7 @@ extern "C" fn update_status(status: i32) {
             let _ = tray.set_title(Some(title));
         }
         if let Some(menu) = app.try_state::<RecordingMenu>() {
-            let _ = menu.select.set_enabled(status == 0);
+            let _ = menu.select.set_enabled(matches!(status, 0 | 9));
             let _ = menu.pause.set_text(if matches!(status, 6 | 8) {
                 "Resume Recording"
             } else {
@@ -45,11 +80,16 @@ extern "C" fn update_status(status: i32) {
             let _ = menu.pause.set_enabled(matches!(status, 3 | 6));
             let _ = menu.stop.set_text(if status == 1 {
                 "Cancel Selection"
+            } else if matches!(status, 4 | 10..=12) {
+                "View Recovery…"
             } else {
                 "Stop Recording"
             });
-            let _ = menu.stop.set_enabled(matches!(status, 1..=3 | 6..=8));
+            let _ = menu
+                .stop
+                .set_enabled(matches!(status, 1..=4 | 6..=8 | 10..=14));
         }
+        let _ = app.emit("recording-status", status_name(status));
     }
 }
 
@@ -64,7 +104,20 @@ unsafe extern "C" {
     fn kap2_open_recordings();
     fn kap2_show_history();
     fn kap2_import_recordings(encoded: *const std::ffi::c_char);
+    fn kap2_initialize_recovery();
+    fn kap2_show_recovery();
     fn kap2_can_quit() -> bool;
+}
+
+#[tauri::command]
+fn recording_status() -> &'static str {
+    status_name(STATUS.load(Ordering::Relaxed))
+}
+
+#[tauri::command]
+fn toggle_pause(app: tauri::AppHandle) -> Result<(), String> {
+    app.run_on_main_thread(|| unsafe { kap2_toggle_recording_pause() })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -99,6 +152,12 @@ fn show_history(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn show_recovery(app: tauri::AppHandle) -> Result<(), String> {
+    app.run_on_main_thread(|| unsafe { kap2_show_recovery() })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn open_recordings(app: tauri::AppHandle) -> Result<(), String> {
     app.run_on_main_thread(|| unsafe { kap2_open_recordings() })
         .map_err(|error| error.to_string())
@@ -107,11 +166,14 @@ fn open_recordings(app: tauri::AppHandle) -> Result<(), String> {
 pub fn run() {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            recording_status,
+            toggle_pause,
             audio_preferences,
             set_audio_preferences,
             choose_region,
             stop_recording,
             show_history,
+            show_recovery,
             open_recordings
         ])
         .on_webview_event(|webview, event| {
@@ -147,11 +209,15 @@ pub fn run() {
                 MenuItem::with_id(app, "history", "Recording History", true, None::<&str>)?;
             let files =
                 MenuItem::with_id(app, "files", "Open Recordings Folder", true, None::<&str>)?;
+            let recovery =
+                MenuItem::with_id(app, "recovery", "Recording Recovery", true, None::<&str>)?;
             let panel = MenuItem::with_id(app, "panel", "Open Kap2", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Kap2", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
-                &[&select, &pause, &stop, &history, &files, &panel, &quit],
+                &[
+                    &select, &pause, &stop, &history, &recovery, &files, &panel, &quit,
+                ],
             )?;
             TrayIconBuilder::with_id("recorder")
                 .title("Kap2")
@@ -168,6 +234,7 @@ pub fn run() {
                                 "pause" => kap2_toggle_recording_pause(),
                                 "files" => kap2_open_recordings(),
                                 "history" => kap2_show_history(),
+                                "recovery" => kap2_show_recovery(),
                                 "panel" => {
                                     if let Some(window) = handle.get_webview_window("main") {
                                         let _ = window.show();
@@ -188,7 +255,10 @@ pub fn run() {
             });
             let _ = APP.set(app.handle().clone());
             // Setup runs on the main thread before the recorder can receive menu events.
-            unsafe { kap2_set_status_callback(update_status) };
+            unsafe {
+                kap2_set_status_callback(update_status);
+                kap2_initialize_recovery();
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
