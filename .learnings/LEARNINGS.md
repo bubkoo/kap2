@@ -55,3 +55,11 @@ A system-driven stop can finalize the output before `SCStreamDelegate` reports `
 - **Area**: GIF export
 
 Scaling the entire sampled file by frame count overestimated one static clip by 137.10%. Encoding one first frame with the same writer and scaling only the remaining bytes reduced the error to 4.89%. The cost stayed within the 49-frame estimate budget across the six benchmark runs.
+
+## [LRN-20261128-007] Use displayed video pixels as the crop coordinate space
+
+- **Category**: best_practice
+- **Status**: applied
+- **Area**: macOS editor
+
+Map pointer positions through the aspect-fit video rectangle to oriented source pixels. Reuse that rectangle for both AVVideoComposition consumers, and apply GIF scaling after the cropped render. Verified both exported formats against samples from the expected source offset, including a window resize with letterboxing.
