@@ -6,6 +6,12 @@ use tauri::{
     tray::TrayIconBuilder,
 };
 
+struct RecordingMenu {
+    select: MenuItem<tauri::Wry>,
+    pause: MenuItem<tauri::Wry>,
+    stop: MenuItem<tauri::Wry>,
+}
+
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 
 extern "C" fn update_status(status: i32) {
@@ -18,12 +24,32 @@ extern "C" fn update_status(status: i32) {
     let title = match status {
         1 => "Kap2 · 框选",
         2 => "Kap2 · 启动中",
-        3 => "● Kap2",
+        3 => "● Kap2 · 录制中",
         4 => "Kap2 · 保存中",
+        6 => "Kap2 · 已暂停",
+        7 => "Kap2 · 暂停中",
+        8 => "Kap2 · 继续中",
         _ => "Kap2",
     };
-    if let Some(tray) = APP.get().and_then(|app| app.tray_by_id("recorder")) {
-        let _ = tray.set_title(Some(title));
+    if let Some(app) = APP.get() {
+        if let Some(tray) = app.tray_by_id("recorder") {
+            let _ = tray.set_title(Some(title));
+        }
+        if let Some(menu) = app.try_state::<RecordingMenu>() {
+            let _ = menu.select.set_enabled(status == 0);
+            let _ = menu.pause.set_text(if matches!(status, 6 | 8) {
+                "继续录制"
+            } else {
+                "暂停录制"
+            });
+            let _ = menu.pause.set_enabled(matches!(status, 3 | 6));
+            let _ = menu.stop.set_text(if status == 1 {
+                "取消框选"
+            } else {
+                "停止录制"
+            });
+            let _ = menu.stop.set_enabled(matches!(status, 1..=3 | 6..=8));
+        }
     }
 }
 
@@ -34,6 +60,7 @@ unsafe extern "C" {
     fn kap2_choose_region();
     fn kap2_register_recording_shortcut() -> bool;
     fn kap2_stop_recording();
+    fn kap2_toggle_recording_pause();
     fn kap2_open_recordings();
     fn kap2_can_quit() -> bool;
 }
@@ -93,11 +120,12 @@ pub fn run() {
                 "准备录制"
             };
             let select = MenuItem::with_id(app, "select", select_label, true, None::<&str>)?;
-            let stop = MenuItem::with_id(app, "stop", "停止录制 / 取消框选", true, None::<&str>)?;
+            let pause = MenuItem::with_id(app, "pause", "暂停录制", false, None::<&str>)?;
+            let stop = MenuItem::with_id(app, "stop", "停止录制", false, None::<&str>)?;
             let files = MenuItem::with_id(app, "files", "打开录制文件夹", true, None::<&str>)?;
             let panel = MenuItem::with_id(app, "panel", "打开 Kap2", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出 Kap2", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&select, &stop, &files, &panel, &quit])?;
+            let menu = Menu::with_items(app, &[&select, &pause, &stop, &files, &panel, &quit])?;
             TrayIconBuilder::with_id("recorder")
                 .title("Kap2")
                 .menu(&menu)
@@ -110,6 +138,7 @@ pub fn run() {
                             match action.as_str() {
                                 "select" => kap2_choose_region(),
                                 "stop" => kap2_stop_recording(),
+                                "pause" => kap2_toggle_recording_pause(),
                                 "files" => kap2_open_recordings(),
                                 "panel" => {
                                     if let Some(window) = handle.get_webview_window("main") {
@@ -124,6 +153,11 @@ pub fn run() {
                     });
                 })
                 .build(app)?;
+            app.manage(RecordingMenu {
+                select,
+                pause,
+                stop,
+            });
             let _ = APP.set(app.handle().clone());
             // Setup runs on the main thread before the recorder can receive menu events.
             unsafe { kap2_set_status_callback(update_status) };

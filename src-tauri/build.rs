@@ -5,6 +5,7 @@ fn main() {
         "native/RegionPicker.swift",
         "native/RecordingShortcut.swift",
         "native/Recorder.swift",
+        "native/RecordingJoin.swift",
         "native/Editor.swift",
         "native/CropPreview.swift",
         "native/VideoExport.swift",

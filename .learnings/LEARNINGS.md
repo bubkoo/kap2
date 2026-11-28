@@ -71,3 +71,33 @@ Map pointer positions through the aspect-fit video rectangle to oriented source 
 - **Area**: macOS editor
 
 Generate hover thumbnails with a separate AVAssetImageGenerator so previewing does not seek the AVPlayer. Cancel superseded frame requests on pointer movement or exit, and let pointer events pass through the thumbnail so it cannot obscure a crop handle. In the signed Kap2 build, the thumbnail showed 2.44 seconds while the playhead stayed at 0.58 seconds.
+
+## [LRN-20261128-009] Map recording segment tracks explicitly when joining MP4
+
+- **Category**: best_practice
+- **Status**: verified with fixtures
+- **Area**: macOS recording
+
+Appending whole assets with AVMutableComposition.insertTimeRange created multiple competing video and audio tracks in a three-segment H.264/AAC fixture. Reuse destination tracks by media type and ordinal, insert each source interval at the shared segment cursor plus its track offset, and advance the cursor once per asset. Passthrough export then produced one 3.000-second video track and one 3.000-second AAC track, with matching color and tone in each segment. ScreenCaptureKit pause and resume still require signed-package verification.
+
+A fixture with a shorter middle audio track exposed a further passthrough limitation. The composition retained its 100 ms empty interval, but decoding the exported AAC placed the next signal 100 ms early. Encoding the shared composition with AVAssetExportPresetHighestQuality preserved that interval as silence. `python3 scripts/verify-recording-join.py` checks two independent audio tracks, a delayed shorter input, and an audio-free middle segment. Both joined files decode with signal boundaries within 30 ms of the intended video timeline.
+
+## [LRN-20261128-010] Force audio and video processing across capture segments
+
+- **Category**: best_practice
+- **Status**: verified with recorded segments
+- **Area**: macOS recording
+
+AVAssetExportPresetHighestQuality can still reuse compressed media. Three real ScreenCaptureKit segments exposed backwards video DTS at their joins and approximately 47 ms of cumulative microphone marker shift, although simpler encoded fixtures passed. Explicit AVMutableVideoComposition instructions, an invalid sourceTrackIDForFrameTiming with a 1/30-second frame duration, and AVMutableAudioMix parameters make both streams traverse the shared composition timeline. The same retained 38.72 seconds then decoded completely with strictly increasing video DTS. Across 48 flash/tone matches the difference was -20 to 40 ms. Microphone transients from all three source segments mapped within one 10 ms analysis interval of their expected output positions. The yellow paused scene and sustained 2,200 Hz pause markers were absent.
+
+Keep this composition-only function outside the main actor. It owns its local mutable AVFoundation objects throughout sequential awaits and can call the asynchronous video composition factory under Swift 6 without sending a main-actor-isolated mutable composition to another executor.
+
+## [LRN-20261128-011] Publish recording intent before calling native output APIs
+
+- **Category**: best_practice
+- **Status**: applied and runtime checked
+- **Area**: macOS recording
+
+Set pausing or resuming before removing or adding an SCRecordingOutput, and retain the new output before registering it. Roll back only while the same session remains in that transition. This keeps delegate processing consistent if callbacks arrive during a native call. A user reported an earlier pause opening the editor. Its system log showed a system-driven stream termination, but the app did not yet log its intent, so that failed attempt's full cause remains unproven.
+
+The instrumented signed build recorded action=pause-toggle followed by pausing, output-finished, and paused. Continue and a second pause retained the same session. Two stop requests from paused then produced exactly one 30.066667-second MP4, removed its parts, and opened the editor. Keep session transitions and FFI action names in the recording log so a system stop and an app pause can be distinguished without inferring intent from framework completion events alone.

@@ -1,6 +1,9 @@
 import AppKit
 import AVFoundation
 import ScreenCaptureKit
+import OSLog
+
+private let captureLog = Logger(subsystem: "com.bubkoo.kap2", category: "recording")
 
 @_cdecl("kap2_set_status_callback")
 @MainActor
@@ -32,9 +35,17 @@ func kap2ChooseRegion() {
     Recorder.shared.chooseRegion()
 }
 
+@_cdecl("kap2_toggle_recording_pause")
+@MainActor
+func kap2ToggleRecordingPause() {
+    captureLog.info("action=pause-toggle")
+    Recorder.shared.togglePause()
+}
+
 @_cdecl("kap2_stop_recording")
 @MainActor
 func kap2StopRecording() {
+    captureLog.info("action=stop")
     Recorder.shared.stop()
 }
 
@@ -168,15 +179,9 @@ private final class Recorder {
         try FileManager.default.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
         let delegate = CaptureDelegate(id: session.id)
         let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
-        let outputConfig = SCRecordingOutputConfiguration()
-        outputConfig.outputURL = session.temporaryURL
-        outputConfig.outputFileType = .mp4
-        outputConfig.videoCodecType = .h264
-        let output = SCRecordingOutput(configuration: outputConfig, delegate: delegate)
-        try stream.addRecordingOutput(output)
         session.stream = stream
-        session.output = output
         session.delegate = delegate
+        try addRecordingOutput(to: stream, session: session, delegate: delegate)
 
         try await stream.startCapture()
         guard self.session === session else { return }
@@ -184,29 +189,90 @@ private final class Recorder {
         stopWhenReady(session)
     }
 
+    private func addRecordingOutput(to stream: SCStream, session: Session, delegate: CaptureDelegate) throws {
+        let configuration = SCRecordingOutputConfiguration()
+        let url = session.temporaryURL.deletingPathExtension()
+            .appendingPathExtension("part-\(session.segments.count + 1).mp4")
+        configuration.outputURL = url
+        configuration.outputFileType = .mp4
+        configuration.videoCodecType = .h264
+        let output = SCRecordingOutput(configuration: configuration, delegate: delegate)
+        session.output = output
+        session.outputURL = url
+        session.outputStarted = false
+        do {
+            try stream.addRecordingOutput(output)
+        } catch {
+            if session.output === output {
+                session.output = nil
+                session.outputURL = nil
+            }
+            throw error
+        }
+    }
+
+    func togglePause() {
+        guard let session, let stream = session.stream else { return }
+        switch session.phase {
+        case .recording:
+            guard let output = session.output else { return }
+            session.phase = .pausing
+            statusChanged?(7)
+            do {
+                try stream.removeRecordingOutput(output)
+            } catch {
+                guard self.session === session, session.phase == .pausing else { return }
+                session.phase = .recording
+                statusChanged?(3)
+                showAlert("无法暂停录制", detail: error.localizedDescription)
+            }
+        case .paused:
+            guard let delegate = session.delegate else { return }
+            session.phase = .resuming
+            statusChanged?(8)
+            do {
+                try addRecordingOutput(to: stream, session: session, delegate: delegate)
+            } catch {
+                guard self.session === session, session.phase == .resuming else { return }
+                session.phase = .paused
+                statusChanged?(6)
+                showAlert("无法继续录制", detail: error.localizedDescription)
+            }
+        default:
+            break
+        }
+    }
+
     func stop() {
         guard let session else {
             picker?.finish(nil)
             return
         }
-        guard session.phase == .starting || session.phase == .recording else { return }
-        session.stopRequested = true
-        stopWhenReady(session)
+        switch session.phase {
+        case .starting:
+            session.stopRequested = true
+            stopWhenReady(session)
+        case .recording, .pausing, .paused, .resuming:
+            if let stream = session.stream { stopCapture(session, stream: stream) }
+        default:
+            break
+        }
     }
 
     private func stopWhenReady(_ session: Session) {
-        guard session.phase == .starting || session.phase == .recording else { return }
+        guard session.phase == .starting else { return }
         // ScreenCaptureKit can start writing before the stream start completion returns.
         guard session.outputStarted || (session.stopRequested && session.captureStarted) else { return }
-        session.phase = .recording
-        guard session.stopRequested, let stream = session.stream else {
+        if session.stopRequested, let stream = session.stream {
+            stopCapture(session, stream: stream)
+        } else {
+            session.phase = .recording
             statusChanged?(3)
-            return
         }
-        stopCapture(session, stream: stream)
     }
 
     private func stopCapture(_ session: Session, stream: SCStream) {
+        captureLog.info("capture-stop-request phase=\(String(describing: session.phase), privacy: .public)")
         session.phase = .stopping
         statusChanged?(4)
         Task {
@@ -219,7 +285,7 @@ private final class Recorder {
             } catch {
                 guard self.session === session, !session.captureStopped else { return }
                 let failure = error as NSError
-                if session.outputFinished, failure.domain == SCStreamErrorDomain,
+                if session.output == nil, failure.domain == SCStreamErrorDomain,
                    failure.code == SCStreamError.Code.attemptToStopStreamState.rawValue {
                     // A system stop can win the race. Its terminal delegate completes the save.
                     return
@@ -229,29 +295,51 @@ private final class Recorder {
         }
     }
 
-    func outputStarted(_ id: UUID) {
-        guard let session, session.id == id, session.phase == .starting else { return }
+    func outputStarted(_ id: UUID, output: ObjectIdentifier) {
+        guard let session, session.id == id, session.output.map(ObjectIdentifier.init) == output else { return }
         session.outputStarted = true
-        stopWhenReady(session)
+        if session.phase == .resuming {
+            session.phase = .recording
+            statusChanged?(3)
+        } else {
+            stopWhenReady(session)
+        }
     }
 
-    func outputFinished(_ id: UUID) async {
-        guard let session, session.id == id, session.phase != .failed else { return }
-        session.outputFinished = true
-        if session.phase == .stopping {
+    func outputFinished(_ id: UUID, output: ObjectIdentifier) async {
+        guard let session, session.id == id, session.phase != .failed,
+              session.output.map(ObjectIdentifier.init) == output, let url = session.outputURL else { return }
+        captureLog.info("output-finished phase=\(String(describing: session.phase), privacy: .public)")
+        session.segments.append(url)
+        session.output = nil
+        session.outputURL = nil
+        switch session.phase {
+        case .pausing:
+            session.phase = .paused
+            statusChanged?(6)
+        case .stopping:
             await saveWhenReady(session)
-        } else if let stream = session.stream {
+        default:
             // macOS can finish the recording output from its system status item.
-            stopCapture(session, stream: stream)
+            if let stream = session.stream { stopCapture(session, stream: stream) }
         }
     }
 
     private func saveWhenReady(_ session: Session) async {
-        guard session.captureStopped, session.outputFinished else { return }
+        guard self.session === session, session.phase == .stopping,
+              session.captureStopped, session.output == nil else { return }
+        session.phase = .saving
         do {
-            let size = try session.temporaryURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard let first = session.segments.first else { throw CaptureError.emptyOutput }
+            let size = try first.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size > 0 else { throw CaptureError.emptyOutput }
-            try FileManager.default.moveItem(at: session.temporaryURL, to: session.finalURL)
+            if session.segments.count == 1 {
+                try FileManager.default.moveItem(at: first, to: session.finalURL)
+            } else {
+                try await RecordingJoin.write(session.segments, to: session.temporaryURL)
+                try FileManager.default.moveItem(at: session.temporaryURL, to: session.finalURL)
+                for segment in session.segments { try? FileManager.default.removeItem(at: segment) }
+            }
             self.session = nil
             if quitWhenSaved {
                 statusChanged?(5)
@@ -265,9 +353,10 @@ private final class Recorder {
     }
 
     func streamStopped(_ id: UUID, _ error: any Error) async {
-        guard let session, session.id == id, session.phase != .failed else { return }
+        guard let session, session.id == id, session.phase != .failed, session.phase != .saving else { return }
         session.captureStopped = true
         let failure = error as NSError
+        captureLog.info("stream-ended phase=\(String(describing: session.phase), privacy: .public) code=\(failure.code)")
         if failure.domain == SCStreamErrorDomain,
            [SCStreamError.Code.userStopped.rawValue, SCStreamError.Code.systemStoppedStream.rawValue].contains(failure.code) {
             session.phase = .stopping
@@ -278,8 +367,8 @@ private final class Recorder {
         }
     }
 
-    func captureFailed(_ id: UUID, _ error: any Error) async {
-        guard let session, session.id == id else { return }
+    func captureFailed(_ id: UUID, output: ObjectIdentifier, _ error: any Error) async {
+        guard let session, session.id == id, session.output.map(ObjectIdentifier.init) == output else { return }
         await fail(session, error)
     }
 
@@ -294,8 +383,8 @@ private final class Recorder {
                 // A failed stop is not evidence that the system writer released the file.
             }
         }
-        if !session.outputFinished && (session.stream == nil || session.captureStopped) {
-            try? FileManager.default.removeItem(at: session.temporaryURL)
+        if session.stream == nil || session.captureStopped, let outputURL = session.outputURL {
+            try? FileManager.default.removeItem(at: outputURL)
         }
         quitWhenSaved = false
         self.session = nil
@@ -352,7 +441,7 @@ private final class Recorder {
 
 @MainActor
 private final class Session {
-    enum Phase { case starting, recording, stopping, failed }
+    enum Phase { case starting, recording, pausing, paused, resuming, stopping, saving, failed }
 
     let id: UUID
     let temporaryURL: URL
@@ -360,12 +449,17 @@ private final class Session {
     var stream: SCStream?
     var output: SCRecordingOutput?
     var delegate: CaptureDelegate?
-    var phase = Phase.starting
+    var phase = Phase.starting {
+        didSet {
+            captureLog.info("session=\(self.id.uuidString, privacy: .public) phase=\(String(describing: self.phase), privacy: .public)")
+        }
+    }
     var captureStarted = false
     var outputStarted = false
     var stopRequested = false
     var captureStopped = false
-    var outputFinished = false
+    var outputURL: URL?
+    var segments: [URL] = []
 
     init(id: UUID, temporaryURL: URL, finalURL: URL) {
         self.id = id
@@ -380,23 +474,22 @@ private final class CaptureDelegate: NSObject, SCStreamDelegate, SCRecordingOutp
     init(id: UUID) { self.id = id }
 
     func recordingOutputDidStartRecording(_ recordingOutput: SCRecordingOutput) {
-        Task { @MainActor [id] in Recorder.shared.outputStarted(id) }
+        let output = ObjectIdentifier(recordingOutput)
+        Task { @MainActor [id] in Recorder.shared.outputStarted(id, output: output) }
     }
 
     func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        Task { @MainActor [id] in await Recorder.shared.outputFinished(id) }
+        let output = ObjectIdentifier(recordingOutput)
+        Task { @MainActor [id] in await Recorder.shared.outputFinished(id, output: output) }
     }
 
     func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: any Error) {
-        reportFailure(error)
+        let output = ObjectIdentifier(recordingOutput)
+        Task { @MainActor [id] in await Recorder.shared.captureFailed(id, output: output, error) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
         Task { @MainActor [id] in await Recorder.shared.streamStopped(id, error) }
-    }
-
-    private func reportFailure(_ error: any Error) {
-        Task { @MainActor [id] in await Recorder.shared.captureFailed(id, error) }
     }
 }
 
