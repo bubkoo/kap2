@@ -3,121 +3,87 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import "./App.css";
 
-type Action = "choose_region" | "toggle_pause" | "stop_recording" | "show_history" | "show_recovery";
+type Appearance = "system" | "light" | "dark";
 
-const states = {
-  idle: { label: "Ready", action: "choose_region", button: "Select Area & Record" },
-  recovery: { label: "Recovery Available", action: "choose_region", button: "Select Area & Record" },
-  selecting: { label: "Selecting Area" },
-  starting: { label: "Starting…" },
-  recording: { label: "Recording", action: "toggle_pause", button: "Pause Recording" },
-  pausing: { label: "Pausing…" },
-  paused: { label: "Paused", action: "toggle_pause", button: "Resume Recording" },
-  resuming: { label: "Resuming…" },
-  stopping: { label: "Stopping…" },
-  saving: { label: "Saving…" },
-  "start-delayed": { label: "Start Delayed", action: "show_recovery", button: "View Recovery…" },
-  "pause-delayed": { label: "Pause Delayed", action: "show_recovery", button: "View Recovery…" },
-  "stop-delayed": { label: "Stop Delayed", action: "show_recovery", button: "View Recovery…" },
-  "save-delayed": { label: "Save Delayed", action: "show_recovery", button: "View Recovery…" },
-} satisfies Record<string, { label: string; action?: Action; button?: string }>;
+const appearances = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+] as const;
 
-type RecordingStatus = keyof typeof states;
-
-export default function App() {
-  const [error, setError] = useState("");
-  const [status, setStatus] = useState<RecordingStatus>("idle");
-
-  const [sources, setSources] = useState(0);
-  const [updatingAudio, setUpdatingAudio] = useState(true);
-
-  useEffect(() => {
-    invoke<number>("audio_preferences")
-      .then(setSources)
-      .catch(() => setError("Could not load audio settings."))
-      .finally(() => setUpdatingAudio(false));
-  }, []);
+function usePreference<T>(command: string, event: string, onError: (message: string) => void) {
+  const [value, setValue] = useState<T>();
 
   useEffect(() => {
     let mounted = true;
-    let receivedUpdate = false;
-    const subscription = listen<RecordingStatus>("recording-status", ({ payload }) => {
-      receivedUpdate = true;
-      if (mounted) setStatus(payload);
+    let receivedChange = false;
+    const subscription = listen<T>(event, ({ payload }) => {
+      receivedChange = true;
+      if (mounted) setValue(payload);
     });
+
     subscription
-      .then(() => invoke<RecordingStatus>("recording_status"))
-      .then((value) => { if (mounted && !receivedUpdate) setStatus(value); })
-      .catch(() => { if (mounted) setError("Could not load recording status."); });
+      .then(() => invoke<T>(command))
+      .then((initial) => { if (mounted && !receivedChange) setValue(initial); })
+      .catch(() => { if (mounted) onError("Could not load preferences."); });
+
     return () => {
       mounted = false;
       void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, []);
+  }, [command, event, onError]);
 
-  async function updateAudio(source: number, enabled: boolean) {
-    const next = enabled ? sources | source : sources & ~source;
-    setUpdatingAudio(true);
+  return value;
+}
+
+export default function App() {
+  const [error, setError] = useState("");
+  const appearance = usePreference<Appearance>("appearance_preference", "appearance-changed", setError);
+  const sources = usePreference<number>("audio_preferences", "audio-preferences-changed", setError);
+
+  useEffect(() => {
+    document.documentElement.dataset.appearance = appearance ?? "system";
+  }, [appearance]);
+
+  async function perform(command: string, args?: Record<string, unknown>) {
     setError("");
     try {
-      setSources(await invoke<number>("set_audio_preferences", {
-        system: Boolean(next & 1),
-        microphone: Boolean(next & 2),
-      }));
+      await invoke(command, args);
     } catch {
-      setError("Could not save audio settings. Please try again.");
-    } finally {
-      setUpdatingAudio(false);
+      setError("Could not complete the action. Please try again.");
     }
   }
-
-  async function perform(action: Action) {
-    setError("");
-    try {
-      await invoke(action);
-    } catch {
-      setError("Action unavailable. Please try again from the menu bar.");
-    }
-  }
-
-  const current: { label: string; action?: Action; button?: string } = states[status];
-  const ready = status === "idle" || status === "recovery";
-  const showRecovery = status === "stopping" || status === "saving" ||
-    status === "stop-delayed" || status === "save-delayed";
 
   return (
     <main>
-      <header>
-        <span className="record-mark" aria-hidden="true" />
-        <h1>Kap2</h1>
-        <span className="record-status" role="status">{current.label}</span>
-      </header>
-      <div className="audio-options" aria-label="Recording Audio">
-        <label>
-          <input type="checkbox" checked={Boolean(sources & 1)} disabled={updatingAudio || !ready}
-            onChange={(event) => void updateAudio(1, event.currentTarget.checked)} />
-          System Audio
-        </label>
-        <label>
-          <input type="checkbox" checked={Boolean(sources & 2)} disabled={updatingAudio || !ready}
-            onChange={(event) => void updateAudio(2, event.currentTarget.checked)} />
-          Microphone
-        </label>
+      <fieldset className="settings-card">
+        <legend>Appearance</legend>
+        <div className="appearance-options">
+          {appearances.map(({ value, label }) => (
+            <label key={value}>
+              <input type="radio" name="appearance" value={value}
+                disabled={appearance === undefined} checked={appearance === value}
+                onChange={() => void perform("set_appearance", { appearance: value })} />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="settings-card">
+        <legend>Recording Audio</legend>
+        {[{ source: 1, label: "System Audio" }, { source: 2, label: "Microphone" }].map(({ source, label }) => (
+          <label className="audio-option" key={source}>
+            {label}
+            <input type="checkbox" disabled={sources === undefined} checked={Boolean((sources ?? 0) & source)}
+              onChange={(event) => void perform("set_audio_preferences", { source, enabled: event.currentTarget.checked })} />
+          </label>
+        ))}
+      </fieldset>
+      <div className="library-actions">
+        <button onClick={() => void perform("choose_video")}>Open Video…</button>
+        <button onClick={() => void perform("show_history")}>History</button>
+        <button onClick={() => void perform("show_recovery")}>Recovery</button>
       </div>
-      <button className="primary" disabled={!current.action || (ready && updatingAudio)}
-        onClick={() => { if (current.action) void perform(current.action); }}>
-        {current.button ?? current.label}
-      </button>
-      <div className="actions">
-        <button disabled={ready} onClick={() => void perform(showRecovery ? "show_recovery" : "stop_recording")}>
-          {status === "selecting" ? "Cancel Selection" : showRecovery ? "View Recovery" : "Stop Recording"}
-        </button>
-        <button onClick={() => void perform("show_history")}>Recording History</button>
-      </div>
-      <button className="recovery" onClick={() => void perform("show_recovery")}>
-        Recording Recovery
-      </button>
-      <p className="drop-hint">Drop an MP4 to edit</p>
       {error && <p role="alert">{error}</p>}
     </main>
   );

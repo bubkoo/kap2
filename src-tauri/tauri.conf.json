@@ -13,12 +13,12 @@
     "windows": [
       {
         "label": "main",
-        "title": "Kap2",
-        "width": 318,
-        "height": 358,
+        "title": "Kap2 Preferences",
+        "width": 364,
+        "height": 324,
+        "visible": false,
         "resizable": false,
-        "maximizable": false,
-        "theme": "Dark"
+        "maximizable": false
       }
     ],
     "security": {

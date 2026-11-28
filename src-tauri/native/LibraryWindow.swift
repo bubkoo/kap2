@@ -3,7 +3,7 @@ import AVFoundation
 import UniformTypeIdentifiers
 
 @MainActor
-final class FileDropView: NSView {
+class FileDropView: NSView {
     var onDrop: (([URL]) -> Void)?
 
     override init(frame: NSRect) {
@@ -62,8 +62,7 @@ final class LibraryWindow: NSWindowController {
         super.init(window: window)
         window.title = "Kap2 · Recording History"
         window.minSize = NSSize(width: 560, height: 360)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
+        window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
         window.center()
 
@@ -136,14 +135,18 @@ final class LibraryWindow: NSWindowController {
         status.stringValue = failures.joined(separator: "\n")
     }
 
-    @objc private func chooseFiles() {
-        guard let window else { return }
+    @objc func chooseFiles() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.mpeg4Movie]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.beginSheetModal(for: window) { [weak self] result in
+        let accept: (NSApplication.ModalResponse) -> Void = { [weak self] result in
             if result == .OK { self?.importFiles(panel.urls) }
+        }
+        if let window, window.isKeyWindow { panel.beginSheetModal(for: window, completionHandler: accept) }
+        else {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.begin(completionHandler: accept)
         }
     }
 
@@ -202,13 +205,11 @@ final class LibraryWindow: NSWindowController {
             let open = NSButton(title: "Edit", target: self, action: #selector(openEntry(_:)))
             open.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
             open.setAccessibilityLabel("Edit \(name.stringValue)")
-            let row = NSStackView(views: [image, labels, open])
+            let row = Kap2SurfaceStack(views: [image, labels, open])
             row.spacing = 14
             row.alignment = .centerY
             row.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-            row.wantsLayer = true
-            row.layer?.backgroundColor = NSColor(calibratedWhite: 0.15, alpha: 1).cgColor
-            row.layer?.cornerRadius = 18
+            row.style(cornerRadius: 18)
             list.addArrangedSubview(row)
             NSLayoutConstraint.activate([
                 row.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -16),

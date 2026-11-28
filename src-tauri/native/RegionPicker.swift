@@ -3,29 +3,39 @@ import ScreenCaptureKit
 
 enum CaptureRegion {
     case display(CGDirectDisplayID, CGRect?)
-    case window(CGWindowID)
+    case window(SCWindow)
 }
 
 @MainActor
 final class RegionPicker: NSObject {
-    private enum Mode: Int { case region, window, fullscreen }
+    private enum Mode { case region, window, fullscreen }
     private var windows: [(CGDirectDisplayID, NSWindow, SelectionView)] = []
     private var overlays = [CGDirectDisplayID: SelectionView]()
     private var activeDisplay: CGDirectDisplayID?
-    private let candidates: [SCWindow]
+    private var areaDisplay: CGDirectDisplayID?
+    private let initial: CaptureTarget.Source?
+    private let recentAreas: [(display: CGDirectDisplayID, rect: CGRect)]
     private let complete: (CaptureRegion?) -> Void
-    private let modeControl = NSSegmentedControl(labels: ["Area", "Window", "Full Screen"], trackingMode: .selectOne, target: nil, action: nil)
-    private let ratios = NSPopUpButton()
-    private let windowList = NSPopUpButton()
-    private let dimensions = NSTextField(labelWithString: "Drag to select an area")
+    private var mode = Mode.region
+    private var advanced = false
+    private var selectedWindow: SCWindow?
+    private var windowPicker: WindowPicker?
+    private var windowActivation: Task<Void, Never>?
+    private let areaControls = AreaControls()
+    private let dimensions = NSTextField(labelWithString: "")
+    private let focusWindowButton = NSButton()
+    private let areaButton = NSButton()
+    private let windowButton = NSButton()
     private let record = NSButton()
+    private let fullScreenButton = NSButton()
     private var toolbar: NSPanel?
-    private weak var toolbarControls: NSStackView?
     private var keyMonitor: Any?
     private var finished = false
 
-    init(candidates: [SCWindow], complete: @escaping (CaptureRegion?) -> Void) {
-        self.candidates = candidates
+    init(initial: CaptureTarget.Source?, recentAreas: [(display: CGDirectDisplayID, rect: CGRect)],
+         complete: @escaping (CaptureRegion?) -> Void) {
+        self.initial = initial
+        self.recentAreas = recentAreas
         self.complete = complete
         super.init()
     }
@@ -62,61 +72,100 @@ final class RegionPicker: NSObject {
                 window.orderFrontRegardless()
             }
         }
-        guard let target = windows.first(where: { $0.0 == activeDisplay }) ?? windows.first else {
+        guard let display = activeDisplay ?? windows.first?.0 else {
             finish(nil)
             return
         }
-        activeDisplay = target.0
-        makeToolbar(on: target.1.screen ?? NSScreen.main)
+        activeDisplay = display
+        switch initial {
+        case let .display(display, area):
+            if let area {
+                setArea(area, on: display.displayID)
+            } else if overlays[display.displayID] != nil {
+                activeDisplay = display.displayID
+                mode = .fullscreen
+            }
+        case let .window(window):
+            setWindow(window)
+        case nil: break
+        }
+        if mode == .region { enterAreaMode() }
+        makeToolbar(on: activeView?.window?.screen ?? NSScreen.main)
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if let windowPicker = self.windowPicker {
+                if event.keyCode == 53 {
+                    windowPicker.close()
+                    return nil
+                }
+                return event
+            }
             if event.keyCode == 53 {
-                self?.finish(nil)
+                self.finish(nil)
+                return nil
+            }
+            if [36, 76].contains(event.keyCode), event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+               let window = event.window, self.record.isEnabled,
+               self.toolbar?.firstResponder.flatMap({ $0 as? NSTextView })?.isFieldEditor != true,
+               window === self.toolbar || self.windows.contains(where: { $0.1 === window }) {
+                self.startRecording()
                 return nil
             }
             return event
         }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(cancelSelection),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         refresh()
     }
 
-    private var mode: Mode { Mode(rawValue: modeControl.selectedSegment) ?? .region }
-
-    private var ratio: CGFloat? {
-        [nil, 16.0 / 9.0, 4.0 / 3.0, 1.0][max(0, ratios.indexOfSelectedItem)]
+    func focus() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let windowPicker { windowPicker.window?.makeKeyAndOrderFront(nil) }
+        else { toolbar?.makeKeyAndOrderFront(nil) }
     }
 
     private func makeToolbar(on screen: NSScreen?) {
-        modeControl.selectedSegment = Mode.region.rawValue
-        modeControl.target = self
-        modeControl.action = #selector(changeMode)
-        ratios.addItems(withTitles: ["Freeform", "16:9", "4:3", "1:1"])
-        ratios.target = self
-        ratios.action = #selector(changeRatio)
-        windowList.target = self
-        windowList.action = #selector(changeWindow)
-        for window in candidates {
-            let app = window.owningApplication?.applicationName ?? "Window"
-            let title = window.title.flatMap { $0.isEmpty ? nil : "\(app) · \($0)" } ?? app
-            let distinct = windowList.item(withTitle: title) == nil ? title : "\(title) · \(window.windowID)"
-            windowList.addItem(withTitle: distinct)
-        }
-        windowList.selectItem(at: candidates.isEmpty ? -1 : 0)
-        windowList.setAccessibilityLabel("Recording Window")
-        ratios.setAccessibilityLabel("Aspect Ratio")
+        areaControls.onRatioChanged = { [weak self] in self?.changeRatio() }
+        areaControls.onGuidesChanged = { [weak self] in self?.refresh(placeToolbar: false) }
+        areaControls.onEdit = { [weak self] field, value in self?.editArea(field, value: value) }
+        areaControls.onRecent = { [weak self] index in self?.restoreRecentArea(index) }
+        areaControls.setRecentTitles(recentAreas.map { area in
+            let scale = overlays[area.display]?.pixelScale ?? 1
+            let size = pixelDimensions(area.rect, scale: scale)
+            let position = "\(Int((area.rect.minX * scale).rounded())), \(Int((area.rect.minY * scale).rounded()))"
+            return "\(size)  ·  \(position)"
+        })
         dimensions.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         dimensions.textColor = .secondaryLabelColor
-        record.title = "Record"
-        record.bezelStyle = .rounded
-        record.contentTintColor = NSColor(calibratedRed: 1, green: 0.69, blue: 0.74, alpha: 1)
-        record.target = self
-        record.action = #selector(startRecording)
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelRecording))
-        let controls = NSStackView(views: [modeControl, ratios, windowList, dimensions, cancel, record])
-        toolbarControls = controls
+        dimensions.lineBreakMode = .byTruncatingTail
+        dimensions.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        focusWindowButton.title = "Bring Window Forward"
+        focusWindowButton.bezelStyle = .accessoryBarAction
+        focusWindowButton.controlSize = .small
+        focusWindowButton.toolTip = "Allow Accessibility access to bring the selected window forward."
+        focusWindowButton.target = self
+        focusWindowButton.action = #selector(requestWindowFocus)
+        focusWindowButton.isHidden = true
+        configure(areaButton, symbol: "crop", title: "Area Options", action: #selector(toggleAreaOptions))
+        configure(windowButton, symbol: "macwindow", title: "Select Window", action: #selector(showWindows))
+        configure(record, symbol: "record.circle", title: "Record", action: #selector(startRecording), size: 38)
+        record.contentTintColor = .systemRed
+        configure(fullScreenButton, symbol: "viewfinder", title: "Full Screen", action: #selector(toggleFullScreen))
+        let more = NSButton()
+        configure(more, symbol: "ellipsis", title: "More Options", action: #selector(showOptions))
+        let controls = NSStackView(views: [areaButton, windowButton, record, fullScreenButton, more])
         controls.alignment = .centerY
+        controls.distribution = .fillEqually
         controls.spacing = 10
-        controls.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate(controls.arrangedSubviews.map { $0.heightAnchor.constraint(equalToConstant: 48) })
+        let bubble = Kap2SurfaceStack(views: [controls, areaControls, dimensions, focusWindowButton])
+        bubble.orientation = .vertical
+        bubble.alignment = .centerX
+        bubble.spacing = 6
+        bubble.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
+        bubble.style(cornerRadius: 26, floating: true)
 
-        let panel = SelectionPanel(contentRect: CGRect(x: 0, y: 0, width: 580, height: 58),
+        let panel = SelectionPanel(contentRect: CGRect(x: 0, y: 0, width: 344, height: 74),
                                    styleMask: [.borderless], backing: .buffered, defer: false)
         panel.title = "Kap2 Recording Toolbar"
         panel.setAccessibilityLabel(panel.title)
@@ -125,58 +174,168 @@ final class RegionPicker: NSObject {
         panel.hasShadow = true
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.appearance = NSAppearance(named: .darkAqua)
         panel.isMovableByWindowBackground = true
-        let bubble = NSView()
-        bubble.wantsLayer = true
-        bubble.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 0.98).cgColor
-        bubble.layer?.cornerRadius = 24
-        bubble.layer?.borderWidth = 1
-        bubble.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        bubble.addSubview(controls)
         panel.contentView = bubble
         NSLayoutConstraint.activate([
-            controls.centerXAnchor.constraint(equalTo: bubble.centerXAnchor),
-            controls.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
-            controls.leadingAnchor.constraint(greaterThanOrEqualTo: bubble.leadingAnchor, constant: 14),
-            controls.trailingAnchor.constraint(lessThanOrEqualTo: bubble.trailingAnchor, constant: -14),
-            windowList.widthAnchor.constraint(lessThanOrEqualToConstant: 192)
+            controls.widthAnchor.constraint(equalTo: bubble.widthAnchor, constant: -32),
+            controls.heightAnchor.constraint(equalToConstant: 54),
+            areaControls.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor),
+            dimensions.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor)
         ])
         if let screen {
             panel.setFrameOrigin(CGPoint(x: screen.visibleFrame.midX - panel.frame.width / 2,
                                          y: screen.visibleFrame.minY + 35))
         }
         toolbar = panel
-        panel.initialFirstResponder = modeControl
+        panel.initialFirstResponder = areaButton
         panel.makeKeyAndOrderFront(nil)
     }
 
+    private func configure(_ button: NSButton, symbol: String, title: String, action: Selector, size: CGFloat = 20) {
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .medium))
+        button.imagePosition = .imageOnly
+        button.bezelStyle = .accessoryBarAction
+        button.isBordered = false
+        button.target = self
+        button.action = action
+        button.toolTip = title
+        button.setAccessibilityLabel(title)
+    }
+
     private func selectDisplay(_ id: CGDirectDisplayID) {
-        guard mode != .window else { return }
+        guard windowPicker == nil, mode != .window else { return }
         activeDisplay = id
+        if mode == .region { areaDisplay = id }
         refresh()
     }
 
-    @objc private func changeMode() { refresh() }
-
-    @objc private func changeRatio() {
-        if let activeDisplay { overlays[activeDisplay]?.applyRatio(ratio) }
+    @objc private func toggleAreaOptions() {
+        resetWindowActivation()
+        advanced = mode != .region || !advanced
+        if mode != .region { enterAreaMode() }
         refresh()
     }
 
-    @objc private func changeWindow() { refresh() }
-
-    private var selectedWindow: SCWindow? {
-        let index = windowList.indexOfSelectedItem
-        return candidates.indices.contains(index) ? candidates[index] : nil
+    @objc private func showWindows() {
+        guard windowPicker == nil, let toolbar, let screen = toolbar.screen ?? NSScreen.main else { return }
+        windowActivation?.cancel()
+        let picker = WindowPicker(screen: screen, level: toolbar.level,
+                                  chosenID: mode == .window ? selectedWindow?.windowID : nil) { [weak self] window in
+            guard let self, !self.finished else { return }
+            self.windowPicker = nil
+            if let window { self.setWindow(window) }
+            self.refresh(placeToolbar: false)
+            for (_, overlay, _) in self.windows { overlay.orderFrontRegardless() }
+            self.positionToolbar()
+            self.toolbar?.makeKeyAndOrderFront(nil)
+            if window != nil { self.bringSelectedWindowForward() }
+        }
+        windowPicker = picker
+        toolbar.orderOut(nil)
+        for (_, overlay, _) in windows { overlay.orderOut(nil) }
+        picker.present()
     }
 
-    private func refresh() {
-        ratios.isHidden = mode != .region
-        windowList.isHidden = mode != .window
+    private func setWindow(_ window: SCWindow) {
+        resetWindowActivation()
+        mode = .window
+        selectedWindow = window
+        let largest = windows.max { lhs, rhs in
+            let left = CGDisplayBounds(lhs.0).intersection(window.frame)
+            let right = CGDisplayBounds(rhs.0).intersection(window.frame)
+            return left.width * left.height < right.width * right.height
+        }
+        activeDisplay = largest?.0 ?? activeDisplay
+    }
+
+    @objc private func requestWindowFocus() { bringSelectedWindowForward(requestAccess: true) }
+
+    private func bringSelectedWindowForward(requestAccess: Bool = false) {
+        guard let selectedWindow else { return }
+        windowActivation?.cancel()
+        windowActivation = Task { [weak self] in
+            let result = await WindowActivation.bringForward(selectedWindow, requestAccess: requestAccess)
+            guard let self, !Task.isCancelled else { return }
+            windowActivation = nil
+            focusWindowButton.isHidden = result != .needsAccessibility
+            dimensions.toolTip = result == .unavailable ? "Could not bring this window forward." : nil
+            positionToolbar()
+        }
+    }
+
+    private func resetWindowActivation() {
+        windowActivation?.cancel()
+        windowActivation = nil
+        focusWindowButton.isHidden = true
+        dimensions.toolTip = nil
+    }
+
+    private func title(of window: SCWindow) -> String {
+        let app = window.owningApplication?.applicationName ?? "Window"
+        guard let title = window.title, !title.isEmpty, title != app else { return app }
+        return "\(app) · \(title)"
+    }
+
+    @objc private func toggleFullScreen() {
+        resetWindowActivation()
+        if mode == .fullscreen { enterAreaMode() }
+        else { mode = .fullscreen }
+        refresh()
+    }
+
+    @objc private func showOptions(_ sender: NSButton) { RecorderMenu.shared.showOptions(from: sender) }
+
+    private func changeRatio() {
+        if let activeView { activeView.applyRatio(areaControls.ratio) }
+        refresh()
+    }
+
+    private var activeView: SelectionView? { activeDisplay.flatMap { overlays[$0] } }
+
+    private func enterAreaMode() {
+        mode = .region
+        if let areaDisplay, let view = overlays[areaDisplay], AreaGeometry.isRecordable(view.selection) {
+            activeDisplay = areaDisplay
+        } else if let recent = recentAreas.first(where: { overlays[$0.display] != nil }) {
+            setArea(recent.rect, on: recent.display)
+        } else if let activeDisplay, let view = activeView {
+            setArea(AreaGeometry.defaultSelection(in: view.bounds), on: activeDisplay)
+        }
+    }
+
+    private func setArea(_ area: CGRect, on display: CGDirectDisplayID) {
+        guard let view = overlays[display] else { return }
+        areaDisplay = display
+        activeDisplay = display
+        view.restore(area)
+    }
+
+    private func restoreRecentArea(_ index: Int) {
+        guard recentAreas.indices.contains(index) else { return }
+        let area = recentAreas[index]
+        areaControls.resetRatio()
+        setArea(area.rect, on: area.display)
+        refresh()
+    }
+
+    private func editArea(_ field: AreaControls.Field, value: CGFloat) {
+        guard mode == .region, let view = activeView, AreaGeometry.isRecordable(view.selection) else { return }
+        view.edit(field, to: value / view.pixelScale, ratio: areaControls.ratio)
+        refresh()
+    }
+
+    private func refresh(placeToolbar: Bool = true) {
+        areaControls.isHidden = !(mode == .region && advanced)
+        dimensions.isHidden = mode != .window
+        areaButton.contentTintColor = mode == .region && advanced ? .controlAccentColor : .labelColor
+        windowButton.contentTintColor = mode == .window ? .controlAccentColor : .labelColor
+        fullScreenButton.contentTintColor = mode == .fullscreen ? .controlAccentColor : .labelColor
         for (id, _, view) in windows {
-            view.ratio = ratio
+            view.ratio = areaControls.ratio
+            view.guides = areaControls.guides
             view.allowsRegionEditing = mode == .region
             switch mode {
             case .region: view.highlight = id == activeDisplay ? nil : .zero
@@ -193,25 +352,38 @@ final class RegionPicker: NSObject {
             view.needsDisplay = true
         }
 
-        let view = activeDisplay.flatMap { overlays[$0] }
-        let selected = mode == .region ? view?.selection.size : view?.bounds.size
+        let view = activeView
+        let selection = view?.selection ?? .zero
+        areaControls.update(area: selection, scale: view?.pixelScale ?? 1)
         if mode == .window {
             record.isEnabled = selectedWindow != nil
-            dimensions.stringValue = selectedWindow == nil ? "No windows available" : "Record selected window"
-        } else if let selected, selected.width >= 4, selected.height >= 4 {
-            let scale = view?.window?.backingScaleFactor ?? 1
-            dimensions.stringValue = "\(Int(selected.width * scale) / 2 * 2) × \(Int(selected.height * scale) / 2 * 2) px"
-            record.isEnabled = true
+            dimensions.stringValue = selectedWindow.map(title(of:)) ?? "No windows available"
         } else {
-            dimensions.stringValue = "Drag to select an area"
-            record.isEnabled = false
+            record.isEnabled = mode == .fullscreen ? view != nil : AreaGeometry.isRecordable(selection)
         }
-        if let toolbar, let controls = toolbarControls {
-            let available = toolbar.screen?.visibleFrame ?? toolbar.frame
-            let width = min(available.width - 24, max(580, ceil(controls.fittingSize.width) + 28))
-            var frame = toolbar.frame
-            frame.origin.x = min(max(available.minX + 12, frame.midX - width / 2), available.maxX - width - 12)
-            frame.size.width = width
+        if placeToolbar { positionToolbar() }
+    }
+
+    private func positionToolbar() {
+        guard let toolbar, let view = activeView, let overlay = view.window, let screen = overlay.screen else { return }
+        let available = screen.visibleFrame.insetBy(dx: 12, dy: 10)
+        let height: CGFloat = !areaControls.isHidden ? 212 : mode == .window ? (focusWindowButton.isHidden ? 104 : 128) : 74
+        var frame = toolbar.frame
+        frame.size.height = height
+        frame.origin = CGPoint(x: available.midX - frame.width / 2, y: available.minY + 24)
+        if mode == .region, AreaGeometry.isRecordable(view.selection) {
+            let selection = overlay.convertToScreen(view.convert(view.selection, to: nil))
+            frame.origin.x = selection.midX - frame.width / 2
+            let below = selection.minY - height - 10
+            let above = selection.maxY + 10
+            frame.origin.y = below >= available.minY || above + height > available.maxY ? below : above
+        }
+        frame.origin.x = min(max(available.minX, frame.minX), available.maxX - frame.width)
+        frame.origin.y = min(max(available.minY, frame.minY), available.maxY - frame.height)
+        guard frame != toolbar.frame else { return }
+        if frame.size == toolbar.frame.size {
+            toolbar.setFrameOrigin(frame.origin)
+        } else {
             toolbar.setFrame(frame, display: true)
         }
     }
@@ -219,21 +391,24 @@ final class RegionPicker: NSObject {
     @objc private func startRecording() {
         switch mode {
         case .region:
-            guard let id = activeDisplay, let view = overlays[id],
-                  view.selection.width >= 4, view.selection.height >= 4 else { return }
+            guard let id = activeDisplay, let view = activeView, AreaGeometry.isRecordable(view.selection) else { return }
             finish(.display(id, view.selection))
         case .window:
-            if let selectedWindow { finish(.window(selectedWindow.windowID)) }
+            if let selectedWindow { finish(.window(selectedWindow)) }
         case .fullscreen:
             if let activeDisplay { finish(.display(activeDisplay, nil)) }
         }
     }
 
-    @objc private func cancelRecording() { finish(nil) }
+    @objc private func cancelSelection() { finish(nil) }
 
     func finish(_ selection: CaptureRegion?) {
         guard !finished else { return }
         finished = true
+        windowActivation?.cancel()
+        windowPicker?.close()
+        windowPicker = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         toolbar?.close()
         toolbar = nil
@@ -252,23 +427,183 @@ private final class SelectionWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
 
+private enum AreaGuides: String, CaseIterable {
+    case grid, crosshair, none
+
+    static let preferenceKey = "areaSelectionGuides"
+
+    var title: String {
+        switch self {
+        case .grid: "3 × 3 Grid"
+        case .crosshair: "Crosshair"
+        case .none: "None"
+        }
+    }
+
+    var offsets: [CGFloat] {
+        switch self {
+        case .grid: [1.0 / 3, 2.0 / 3]
+        case .crosshair: [0.5]
+        case .none: []
+        }
+    }
+}
+
+private final class AreaControls: NSStackView {
+    enum Field: Int, CaseIterable {
+        case width, height, x, y
+
+        var accessibilityTitle: String {
+            switch self {
+            case .width: "Area Width"
+            case .height: "Area Height"
+            case .x: "Area X Position"
+            case .y: "Area Y Position"
+            }
+        }
+    }
+
+    var onRatioChanged: (() -> Void)?
+    var onGuidesChanged: (() -> Void)?
+    var onEdit: ((Field, CGFloat) -> Void)?
+    var onRecent: ((Int) -> Void)?
+    private let ratios = NSPopUpButton()
+    private let recent = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let guidePicker = NSPopUpButton()
+    private let fields = Field.allCases.map { field in
+        let input = NSTextField()
+        input.tag = field.rawValue
+        input.alignment = .right
+        input.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        input.setAccessibilityLabel(field.accessibilityTitle)
+        input.cell?.sendsActionOnEndEditing = true
+        return input
+    }
+    private var values = ["", "", "", ""]
+    private let aspectRatios: [CGFloat?] = [nil, 16.0 / 9, 4.0 / 3, 1, 9.0 / 16, 3.0 / 4]
+    var ratio: CGFloat? { aspectRatios[max(0, ratios.indexOfSelectedItem)] }
+    var guides: AreaGuides {
+        guard let value = guidePicker.selectedItem?.representedObject as? String else { return .grid }
+        return AreaGuides(rawValue: value) ?? .grid
+    }
+
+    init() {
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        spacing = 8
+        ratios.addItems(withTitles: ["Freeform", "16:9", "4:3", "1:1", "9:16", "3:4"])
+        ratios.setAccessibilityLabel("Aspect Ratio")
+        ratios.target = self
+        ratios.action = #selector(ratioChanged)
+        recent.addItem(withTitle: "Recent")
+        let presets = NSStackView(views: [ratios, recent])
+        presets.spacing = 10
+        let divider = NSBox()
+        divider.boxType = .separator
+        let guideLabel = NSTextField(labelWithString: "Guides")
+        guideLabel.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        for guide in AreaGuides.allCases {
+            guidePicker.addItem(withTitle: guide.title)
+            guidePicker.lastItem?.representedObject = guide.rawValue
+        }
+        let savedGuides = UserDefaults.standard.string(forKey: AreaGuides.preferenceKey)
+            .flatMap(AreaGuides.init(rawValue:)) ?? .grid
+        guidePicker.selectItem(withTitle: savedGuides.title)
+        guidePicker.setAccessibilityLabel("Guides")
+        guidePicker.target = self
+        guidePicker.action = #selector(guidesChanged)
+        let guideRow = NSStackView(views: [guideLabel, guidePicker])
+        guideRow.alignment = .centerY
+        guideRow.spacing = 7
+        addArrangedSubview(presets)
+        addArrangedSubview(divider)
+        addArrangedSubview(row("Size", fields[0], "×", fields[1]))
+        addArrangedSubview(row("Position", fields[2], ",", fields[3]))
+        addArrangedSubview(guideRow)
+        for field in fields {
+            field.target = self
+            field.action = #selector(commit(_:))
+            field.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        }
+        divider.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func resetRatio() { ratios.selectItem(at: 0) }
+
+    func setRecentTitles(_ titles: [String]) {
+        recent.isEnabled = !titles.isEmpty
+        for (index, title) in titles.enumerated() {
+            let item = NSMenuItem(title: title, action: #selector(pickRecent(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            recent.menu?.addItem(item)
+        }
+    }
+
+    func update(area: CGRect, scale: CGFloat) {
+        let active = AreaGeometry.isRecordable(area)
+        let width = Int(area.width * scale) / 2 * 2
+        let height = Int(area.height * scale) / 2 * 2
+        values = active ? ["\(width)", "\(height)", "\(Int((area.minX * scale).rounded()))", "\(Int((area.minY * scale).rounded()))"]
+            : ["", "", "", ""]
+        for field in fields {
+            field.isEnabled = active
+            if field.currentEditor() == nil { field.stringValue = values[field.tag] }
+        }
+    }
+
+    private func row(_ label: String, _ a: NSTextField, _ separator: String, _ b: NSTextField) -> NSStackView {
+        let name = NSTextField(labelWithString: label)
+        let unit = NSTextField(labelWithString: "px")
+        unit.textColor = .secondaryLabelColor
+        let row = NSStackView(views: [name, a, NSTextField(labelWithString: separator), b, unit])
+        row.alignment = .centerY
+        row.spacing = 7
+        name.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        return row
+    }
+
+    @objc private func ratioChanged() { onRatioChanged?() }
+    @objc private func pickRecent(_ sender: NSMenuItem) { onRecent?(sender.tag) }
+
+    @objc private func guidesChanged() {
+        UserDefaults.standard.set(guides.rawValue, forKey: AreaGuides.preferenceKey)
+        onGuidesChanged?()
+    }
+
+    @objc private func commit(_ sender: NSTextField) {
+        guard let field = Field(rawValue: sender.tag) else { return }
+        let input = sender.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let number = Double(input), number.isFinite { onEdit?(field, CGFloat(number)) }
+        sender.stringValue = values[sender.tag]
+    }
+}
+
+private func pixelDimensions(_ rect: CGRect, scale: CGFloat) -> String {
+    let width = Int(rect.width * scale) / 2 * 2
+    let height = Int(rect.height * scale) / 2 * 2
+    return "\(width) × \(height) px"
+}
+
 private final class SelectionView: NSView {
     var onSelection: (() -> Void)?
     var onCancel: (() -> Void)?
     var ratio: CGFloat?
+    var guides = AreaGuides.grid
     var allowsRegionEditing = true
     var highlight: CGRect?
     private(set) var selection = CGRect.zero
     private var drag: Drag?
+    private enum Gesture { case draw, move, resize(AreaHandle) }
     private struct Drag {
-        let anchor: CGPoint
+        let origin: CGPoint
         let original: CGRect
-        let resize: Bool
+        let gesture: Gesture
     }
-    private var corners: [CGPoint] {
-        [CGPoint(x: selection.minX, y: selection.minY), CGPoint(x: selection.maxX, y: selection.minY),
-         CGPoint(x: selection.minX, y: selection.maxY), CGPoint(x: selection.maxX, y: selection.maxY)]
-    }
+    var pixelScale: CGFloat { window?.backingScaleFactor ?? 1 }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -276,6 +611,11 @@ private final class SelectionView: NSView {
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .crosshair)
+        guard allowsRegionEditing, AreaGeometry.isRecordable(selection) else { return }
+        addCursorRect(selection, cursor: .openHand)
+        for handle in AreaHandle.allCases {
+            addCursorRect(handleRect(handle).intersection(bounds), cursor: cursor(for: handle))
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -283,54 +623,108 @@ private final class SelectionView: NSView {
         onSelection?()
         guard allowsRegionEditing else { return }
         let point = convert(event.locationInWindow, from: nil)
-        if !selection.isEmpty,
-           let corner = corners.firstIndex(where: { abs($0.x - point.x) < 10 && abs($0.y - point.y) < 10 }) {
-            drag = Drag(anchor: corners[3 - corner], original: selection, resize: true)
-        } else if selection.contains(point) {
-            drag = Drag(anchor: point, original: selection, resize: false)
-        } else {
-            drag = Drag(anchor: point, original: .zero, resize: true)
-        }
+        let handle = AreaGeometry.isRecordable(selection) ? nearestHandle(to: point) : nil
+        let gesture: Gesture = if let handle { .resize(handle) }
+            else if selection.contains(point) { .move }
+            else { .draw }
+        drag = Drag(origin: point, original: selection, gesture: gesture)
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let drag else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        if drag.resize {
-            let end = CGPoint(x: min(max(0, point.x), bounds.maxX), y: min(max(0, point.y), bounds.maxY))
-            let dx = end.x - drag.anchor.x
-            let dy = end.y - drag.anchor.y
-            var width = abs(dx)
-            var height = abs(dy)
-            if let ratio {
-                width = min(width, height * ratio)
-                height = width / ratio
-            }
-            selection = CGRect(x: drag.anchor.x - (dx < 0 ? width : 0), y: drag.anchor.y - (dy < 0 ? height : 0),
-                               width: width, height: height)
-        } else {
-            selection.origin.x = min(max(0, drag.original.minX + point.x - drag.anchor.x), bounds.width - selection.width)
-            selection.origin.y = min(max(0, drag.original.minY + point.y - drag.anchor.y), bounds.height - selection.height)
-        }
+        selection = draggedSelection(with: event, drag: drag)
         onSelection?()
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
         guard let drag else { return }
-        if !drag.original.isEmpty || drag.resize {
-            mouseDragged(with: event)
-        }
-        if selection.width < 4 || selection.height < 4 { selection = drag.original }
+        let finalSelection = draggedSelection(with: event, drag: drag)
+        selection = AreaGeometry.isRecordable(finalSelection) ? finalSelection : drag.original
         self.drag = nil
         onSelection?()
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func draggedSelection(with event: NSEvent, drag: Drag) -> CGRect {
+        let point = convert(event.locationInWindow, from: nil)
+        let delta = CGVector(dx: point.x - drag.origin.x, dy: point.y - drag.origin.y)
+        let centered = event.modifierFlags.contains(.option)
+        let lockRatio = event.modifierFlags.contains(.shift)
+        switch drag.gesture {
+        case .draw:
+            return AreaGeometry.drawn(from: drag.origin, to: point, in: bounds,
+                                      ratio: ratio ?? (lockRatio ? 4.0 / 3 : nil), centered: centered)
+        case .move:
+            return AreaGeometry.contained(drag.original.offsetBy(dx: delta.dx, dy: delta.dy), in: bounds)
+        case let .resize(handle):
+            let aspect = ratio ?? (lockRatio ? drag.original.width / drag.original.height : nil)
+            return AreaGeometry.resized(drag.original, by: delta, from: handle, in: bounds,
+                                        ratio: aspect, centered: centered)
+        }
     }
 
     func applyRatio(_ ratio: CGFloat?) {
-        guard let ratio, !selection.isEmpty else { return }
+        guard let ratio, AreaGeometry.isRecordable(selection) else { return }
         let width = min(selection.width, selection.height * ratio)
-        selection.size = CGSize(width: width, height: width / ratio)
+        let minimum = max(AreaGeometry.minimumSide, AreaGeometry.minimumSide * ratio)
+        edit(.width, to: max(width, minimum), ratio: ratio)
+    }
+
+    func edit(_ field: AreaControls.Field, to value: CGFloat, ratio: CGFloat?) {
+        var rect = selection
+        let minimum = AreaGeometry.minimumSide
+        switch field {
+        case .width:
+            rect.size.width = min(bounds.width, max(minimum, value))
+            if let ratio {
+                rect.size.width = min(bounds.height * ratio, max(minimum * ratio, rect.width))
+                rect.size.height = rect.width / ratio
+            }
+        case .height:
+            rect.size.height = min(bounds.height, max(minimum, value))
+            if let ratio {
+                rect.size.height = min(bounds.width / ratio, max(minimum / ratio, rect.height))
+                rect.size.width = rect.height * ratio
+            }
+        case .x: rect.origin.x = value
+        case .y: rect.origin.y = value
+        }
+        restore(rect)
+    }
+
+    func restore(_ area: CGRect) {
+        selection = AreaGeometry.contained(area, in: bounds)
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func handleRect(_ handle: AreaHandle) -> CGRect {
+        let point = handle.point(in: selection)
+        return CGRect(x: point.x - 9, y: point.y - 9, width: 18, height: 18)
+    }
+
+    private func nearestHandle(to point: CGPoint) -> AreaHandle? {
+        AreaHandle.allCases.filter { handleRect($0).contains(point) }.min {
+            let a = $0.point(in: selection)
+            let b = $1.point(in: selection)
+            return hypot(a.x - point.x, a.y - point.y) < hypot(b.x - point.x, b.y - point.y)
+        }
+    }
+
+    private func cursor(for handle: AreaHandle) -> NSCursor {
+        let position: NSCursor.FrameResizePosition = switch handle {
+        case .topLeft: .topLeft
+        case .top: .top
+        case .topRight: .topRight
+        case .right: .right
+        case .bottomRight: .bottomRight
+        case .bottom: .bottom
+        case .bottomLeft: .bottomLeft
+        case .left: .left
+        }
+        return .frameResize(position: position, directions: .all)
     }
 
     override func cancelOperation(_ sender: Any?) { onCancel?() }
@@ -340,13 +734,15 @@ private final class SelectionView: NSView {
         let shading = NSBezierPath(rect: bounds)
         if !shown.isEmpty { shading.appendRect(shown) }
         shading.windingRule = .evenOdd
-        NSColor(calibratedWhite: 0.035, alpha: 0.55).setFill()
+        NSColor.black.withAlphaComponent(0.38).setFill()
         shading.fill()
 
         if shown.isEmpty {
             if allowsRegionEditing && highlight == nil {
                 drawPill("Select an area, then click Record    ·    Esc to cancel", centerX: bounds.midX, top: 44)
             }
+        } else if highlight == nil {
+            drawArea(shown)
         } else {
             let outline = shown.insetBy(dx: 0.5, dy: 0.5)
             guard outline.width > 0, outline.height > 0 else { return }
@@ -356,13 +752,86 @@ private final class SelectionView: NSView {
             border.lineWidth = 1
             border.stroke()
 
-            if allowsRegionEditing {
-                NSColor(calibratedRed: 0.87, green: 0.81, blue: 1, alpha: 1).setFill()
-                for point in corners {
-                    NSBezierPath(ovalIn: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)).fill()
-                }
-            }
         }
+    }
+
+    private func drawArea(_ rect: CGRect) {
+        // Fully transparent window pixels pass mouse events to the window underneath.
+        NSColor.black.withAlphaComponent(0.02).setFill()
+        NSBezierPath(rect: rect).fill()
+
+        let outline = NSBezierPath(rect: rect)
+        NSColor.white.withAlphaComponent(0.85).setStroke()
+        outline.lineWidth = 2
+        outline.stroke()
+        outline.setLineDash([4, 3], count: 2, phase: 0)
+        NSColor.black.withAlphaComponent(0.52).setStroke()
+        outline.lineWidth = 1
+        outline.stroke()
+
+        guard AreaGeometry.isRecordable(rect) else { return }
+        drawGuides(in: rect)
+
+        let corners = NSBezierPath()
+        let length = min(18, rect.width / 4, rect.height / 4)
+        for handle in [AreaHandle.topLeft, .topRight, .bottomRight, .bottomLeft] {
+            let point = handle.point(in: rect)
+            corners.move(to: CGPoint(x: point.x - handle.horizontal * length, y: point.y))
+            corners.line(to: point)
+            corners.line(to: CGPoint(x: point.x, y: point.y - handle.vertical * length))
+        }
+        NSColor.white.setStroke()
+        corners.lineWidth = 3
+        corners.lineCapStyle = .round
+        corners.stroke()
+        for handle in AreaHandle.allCases {
+            let point = handle.point(in: rect)
+            let knob = NSBezierPath(ovalIn: CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9))
+            NSColor.white.setFill()
+            knob.fill()
+            NSColor.black.withAlphaComponent(0.48).setStroke()
+            knob.lineWidth = 1
+            knob.stroke()
+        }
+        drawSize(of: rect)
+    }
+
+    private func drawGuides(in rect: CGRect) {
+        let offsets = guides.offsets
+        guard !offsets.isEmpty else { return }
+        let lines = NSBezierPath()
+        for offset in offsets {
+            let x = rect.minX + rect.width * offset
+            let y = rect.minY + rect.height * offset
+            lines.move(to: CGPoint(x: x, y: rect.minY))
+            lines.line(to: CGPoint(x: x, y: rect.maxY))
+            lines.move(to: CGPoint(x: rect.minX, y: y))
+            lines.line(to: CGPoint(x: rect.maxX, y: y))
+        }
+        NSColor.white.withAlphaComponent(0.56).setStroke()
+        lines.lineWidth = 1.5
+        lines.stroke()
+        NSColor.black.withAlphaComponent(0.46).setStroke()
+        lines.lineWidth = 1
+        lines.setLineDash([3, 3], count: 2, phase: 0)
+        lines.stroke()
+    }
+
+    private func drawSize(of rect: CGRect) {
+        let value = NSAttributedString(string: pixelDimensions(rect, scale: pixelScale), attributes: [
+            .foregroundColor: NSColor.white,
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        ])
+        let size = value.size()
+        let width = size.width + 16
+        let height = size.height + 8
+        let top = rect.height > height + 16 ? rect.minY + 8 : rect.maxY + 8
+        let x = min(rect.minX + 8, bounds.maxX - width - 4)
+        let y = min(top, bounds.maxY - height - 4)
+        let badge = CGRect(x: max(bounds.minX + 4, x), y: max(bounds.minY + 4, y), width: width, height: height)
+        NSColor.black.withAlphaComponent(0.8).setFill()
+        NSBezierPath(roundedRect: badge, xRadius: 5, yRadius: 5).fill()
+        value.draw(at: CGPoint(x: badge.minX + 8, y: badge.minY + 4))
     }
 
     private func drawPill(_ text: String, centerX: CGFloat, top: CGFloat) {

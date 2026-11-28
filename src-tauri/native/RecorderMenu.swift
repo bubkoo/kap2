@@ -1,0 +1,239 @@
+import AppKit
+
+enum RecorderStatus {
+    case ready, selecting, starting, recording, saving, paused, pausing, resuming, recovery,
+         stopping, stopDelayed, saveDelayed, pauseDelayed, startDelayed
+}
+
+@_cdecl("kap2_initialize_recorder_menu")
+@MainActor
+func kap2InitializeRecorderMenu(_ showPreferences: @escaping @convention(c) () -> Void) {
+    RecorderMenu.shared.showPreferences = showPreferences
+    RecorderMenu.shared.hasShortcut = kap2RegisterRecordingShortcut()
+    RecorderMenu.shared.installApplicationMenu()
+}
+
+@MainActor
+final class RecorderMenu: NSObject, NSMenuDelegate {
+    static let shared = RecorderMenu()
+
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let applicationRecordingMenu = NSMenu(title: "Recording")
+    private var status = RecorderStatus.ready
+    private var statusLabel = "Ready"
+    var showPreferences: (() -> Void)?
+    var hasShortcut = false
+
+    private enum Action: Int {
+        case prepare, pause, stop, preferences, systemAudio, microphone, openVideo,
+             history, recovery, folder, quit
+    }
+
+    private override init() {
+        super.init()
+        statusItem.autosaveName = "Kap2.Recorder"
+        if let button = statusItem.button {
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.action = #selector(activateStatusButton)
+            let dropView = StatusItemDropView(frame: button.bounds)
+            dropView.autoresizingMask = [.width, .height]
+            dropView.setAccessibilityElement(false)
+            dropView.onDrop = { urls in
+                Recorder.shared.dismissPicker()
+                Recorder.shared.importRecordings(urls)
+            }
+            dropView.onClick = { [weak self] event in self?.handleClick(event) }
+            button.addSubview(dropView)
+        }
+        update(.ready)
+    }
+
+    func update(_ status: RecorderStatus) {
+        self.status = status
+        let (symbol, label, help) = switch status {
+        case .selecting: ("viewfinder", "Selecting Area", "Show Recording Toolbar")
+        case .starting: ("ellipsis.circle", "Starting", "Stop Recording")
+        case .recording: ("stop.circle.fill", "Recording", "Click to stop. Option-click to pause.")
+        case .saving: ("ellipsis.circle", "Saving", "View Recording Recovery")
+        case .paused: ("pause.circle.fill", "Paused", "Resume Recording")
+        case .pausing: ("ellipsis.circle", "Pausing", "Stop Recording")
+        case .resuming: ("ellipsis.circle", "Resuming", "Stop Recording")
+        case .recovery: ("exclamationmark.circle", "Recovery Available", "Show Recording Toolbar")
+        case .stopping: ("ellipsis.circle", "Stopping", "View Recording Recovery")
+        case .stopDelayed: ("exclamationmark.circle", "Stop Delayed", "View Recording Recovery")
+        case .saveDelayed: ("exclamationmark.circle", "Save Delayed", "View Recording Recovery")
+        case .pauseDelayed: ("exclamationmark.circle", "Pause Delayed", "Stop Recording")
+        case .startDelayed: ("exclamationmark.circle", "Start Delayed", "Stop Recording")
+        case .ready: ("record.circle", "Ready", "Show Recording Toolbar")
+        }
+        statusLabel = label
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
+        image?.isTemplate = true
+        statusItem.button?.image = image
+        statusItem.button?.setAccessibilityLabel("Kap2 · \(label)")
+        statusItem.button?.setAccessibilityHelp(help)
+        statusItem.button?.toolTip = "Kap2 · \(label)\n\(help)"
+    }
+
+    @objc private func activateStatusButton() { handleClick(nil) }
+
+    private func handleClick(_ event: NSEvent?) {
+        let modifiers = event?.modifierFlags ?? []
+        if event?.type == .rightMouseUp || modifiers.contains(.control) {
+            guard let button = statusItem.button, statusItem.menu == nil else { return }
+            statusItem.menu = makeMenu()
+            button.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            let option = modifiers.contains(.option)
+            Recorder.shared.afterMenuTracking { Recorder.shared.toggleMenuRecording(option: option) }
+        }
+    }
+
+    func showOptions(from button: NSView) {
+        makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+    }
+
+    func installApplicationMenu() {
+        guard let main = NSApp.mainMenu else { return }
+        if let appMenu = main.item(at: 0)?.submenu {
+            appMenu.insertItem(item("Preferences…", .preferences, key: ","), at: min(1, appMenu.numberOfItems))
+            if let quit = appMenu.items.first(where: { $0.action == #selector(NSApplication.terminate(_:)) }) {
+                // The application menu and the status menu use the same save-before-exit path.
+                quit.target = self
+                quit.action = #selector(performAction(_:))
+                quit.tag = Action.quit.rawValue
+            }
+        }
+        main.item(withTitle: "File")?.submenu?.insertItem(item("Open Video…", .openVideo, key: "o"), at: 0)
+        let recording = NSMenuItem(title: "Recording", action: nil, keyEquivalent: "")
+        recording.submenu = applicationRecordingMenu
+        applicationRecordingMenu.delegate = self
+        main.insertItem(recording, at: min(3, main.numberOfItems))
+        menuNeedsUpdate(applicationRecordingMenu)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        populateMenu(menu, applicationMenu: true)
+    }
+
+    private func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        populateMenu(menu)
+        return menu
+    }
+
+    private func populateMenu(_ menu: NSMenu, applicationMenu: Bool = false) {
+        menu.autoenablesItems = false
+        switch status {
+        case .recording, .paused:
+            let seconds = max(0, Recorder.shared.recordedDuration.components.seconds)
+            let duration = Duration.seconds(seconds).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond))
+            let timing = NSMenuItem(title: status == .recording ? "Recording · \(duration)" : "Paused · \(duration)",
+                                    action: nil, keyEquivalent: "")
+            timing.isEnabled = false
+            menu.addItem(timing)
+            menu.addItem(.separator())
+            menu.addItem(item(status == .recording ? "Pause Recording" : "Resume Recording", .pause))
+            menu.addItem(item("Stop Recording", .stop))
+        case .ready, .selecting, .recovery:
+            if status == .selecting {
+                menu.addItem(item("Cancel Selection", .stop))
+            } else {
+                let prepare = item("Start Recording", .prepare, key: hasShortcut ? "r" : "")
+                prepare.keyEquivalentModifierMask = [.option, .shift]
+                menu.addItem(prepare)
+            }
+            if !applicationMenu { menu.addItem(item("Preferences…", .preferences, key: ",")) }
+            menu.addItem(.separator())
+            let audio = kap2AudioPreferences()
+            let system = item("System Audio", .systemAudio)
+            system.state = audio & 1 == 0 ? .off : .on
+            menu.addItem(system)
+            let microphone = item("Microphone", .microphone)
+            microphone.state = audio & 2 == 0 ? .off : .on
+            menu.addItem(microphone)
+            menu.addItem(.separator())
+            if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
+            menu.addItem(item("Recording History", .history))
+            menu.addItem(item("Recording Recovery", .recovery))
+            menu.addItem(item("Open Recordings Folder", .folder))
+        case .starting, .pausing, .resuming, .pauseDelayed, .startDelayed:
+            addStatusLabel(to: menu)
+            menu.addItem(item("Stop Recording", .stop))
+            menu.addItem(item("View Recovery…", .recovery))
+        case .stopping, .saving, .stopDelayed, .saveDelayed:
+            addStatusLabel(to: menu)
+            menu.addItem(item("View Recovery…", .recovery))
+        }
+        if !applicationMenu {
+            menu.addItem(.separator())
+            menu.addItem(item("Quit Kap2", .quit, key: "q"))
+        }
+    }
+
+    private func addStatusLabel(to menu: NSMenu) {
+        let label = NSMenuItem(title: statusLabel, action: nil, keyEquivalent: "")
+        label.isEnabled = false
+        menu.addItem(label)
+        menu.addItem(.separator())
+    }
+
+    private func item(_ title: String, _ action: Action, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(performAction(_:)), keyEquivalent: key)
+        item.target = self
+        item.tag = action.rawValue
+        return item
+    }
+
+    @objc private func performAction(_ item: NSMenuItem) {
+        guard let action = Action(rawValue: item.tag) else { return }
+        let recorder = Recorder.shared
+        recorder.afterMenuTracking { [weak self] in
+            switch action {
+            case .prepare: recorder.chooseRegion()
+            case .pause: recorder.togglePause()
+            case .stop: recorder.stop()
+            case .systemAudio: kap2SetAudioPreferences(kap2AudioPreferences() ^ 1)
+            case .microphone: kap2SetAudioPreferences(kap2AudioPreferences() ^ 2)
+            case .preferences:
+                recorder.dismissPicker()
+                self?.showPreferences?()
+            case .openVideo:
+                recorder.dismissPicker()
+                recorder.chooseVideo()
+            case .history:
+                recorder.dismissPicker()
+                recorder.showHistory()
+            case .recovery:
+                recorder.dismissPicker()
+                recorder.showRecovery()
+            case .folder:
+                recorder.dismissPicker()
+                recorder.openRecordings()
+            case .quit: recorder.quit()
+            }
+        }
+    }
+}
+
+@MainActor
+private final class StatusItemDropView: FileDropView {
+    var onClick: ((NSEvent) -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) { (superview as? NSButton)?.highlight(true) }
+
+    override func mouseUp(with event: NSEvent) {
+        (superview as? NSButton)?.highlight(false)
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?(event) }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {}
+
+    override func rightMouseUp(with event: NSEvent) { onClick?(event) }
+}

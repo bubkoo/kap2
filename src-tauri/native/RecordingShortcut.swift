@@ -21,7 +21,7 @@ func kap2RegisterRecordingShortcut() -> Bool {
         guard status == noErr, received.signature == 0x4B415032, received.id == 1 else {
             return OSStatus(eventNotHandledErr)
         }
-        Task { @MainActor in kap2ChooseRegion() }
+        Task { @MainActor in Recorder.shared.toggleMenuRecording(shortcut: true) }
         return noErr
     }, 1, &type, nil, &shortcutHandler)
     guard installed == noErr else { return false }

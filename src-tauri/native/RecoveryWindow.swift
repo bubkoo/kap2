@@ -29,8 +29,7 @@ final class RecoveryWindow: NSWindowController {
         super.init(window: window)
         window.title = "Kap2 · Recording Recovery"
         window.minSize = NSSize(width: 600, height: 400)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
+        window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
         window.center()
 
@@ -201,13 +200,11 @@ final class RecoveryWindow: NSWindowController {
             actions.orientation = .vertical
             actions.alignment = .leading
             actions.spacing = 6
-            let row = NSStackView(views: [labels, actions])
+            let row = Kap2SurfaceStack(views: [labels, actions])
             row.spacing = 14
             row.alignment = .top
             row.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-            row.wantsLayer = true
-            row.layer?.backgroundColor = NSColor(calibratedWhite: 0.15, alpha: 1).cgColor
-            row.layer?.cornerRadius = 20
+            row.style(cornerRadius: 20)
             list.addArrangedSubview(row)
             NSLayoutConstraint.activate([
                 row.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -16),

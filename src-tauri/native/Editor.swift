@@ -51,8 +51,7 @@ final class Editor: NSWindowController {
         super.init(window: window)
         window.title = "Kap2 · Editor"
         window.minSize = NSSize(width: 480, height: 520)
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
+        window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
         window.acceptsMouseMovedEvents = true
         window.center()
@@ -138,14 +137,12 @@ final class Editor: NSWindowController {
         self.gifSettingsRow = gifSettingsRow
         self.resultRow = resultRow
 
-        let controls = NSStackView(views: [playbackRow, timeline, cropControls, exportControls])
+        let controls = Kap2SurfaceStack(views: [playbackRow, timeline, cropControls, exportControls])
         controls.orientation = .vertical
         controls.alignment = .leading
         controls.spacing = 8
         controls.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-        controls.wantsLayer = true
-        controls.layer?.backgroundColor = NSColor(calibratedWhite: 0.15, alpha: 1).cgColor
-        controls.layer?.cornerRadius = 20
+        controls.style(cornerRadius: 20)
 
         let content = NSStackView(views: [preview, controls])
         content.orientation = .vertical
@@ -423,9 +420,7 @@ final class Editor: NSWindowController {
         hoverPreview.orientation = .vertical
         hoverPreview.spacing = 4
         hoverPreview.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
-        hoverPreview.wantsLayer = true
-        hoverPreview.layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.97).cgColor
-        hoverPreview.layer?.cornerRadius = 12
+        hoverPreview.style(cornerRadius: 12, floating: true)
         hoverPreview.translatesAutoresizingMaskIntoConstraints = false
         hoverImage.imageScaling = .scaleProportionallyUpOrDown
         hoverTime.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
@@ -541,7 +536,7 @@ final class Editor: NSWindowController {
 }
 
 @MainActor
-private final class HoverPreviewStack: NSStackView {
+private final class HoverPreviewStack: Kap2SurfaceStack {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -561,7 +556,16 @@ private final class EditorTimeline: NSView {
     private var tracking: NSTrackingArea?
     private var dragOffset = 0.0
     private let inset = 10.0
-    private let accent = NSColor(calibratedRed: 0.71, green: 0.61, blue: 1, alpha: 1)
+    private var accent: NSColor {
+        effectiveAppearance.kap2IsDark
+            ? NSColor(calibratedRed: 0.74, green: 0.66, blue: 1, alpha: 1)
+            : NSColor(calibratedRed: 0.43, green: 0.31, blue: 0.86, alpha: 1)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 
     override var acceptsFirstResponder: Bool { duration > 0 }
 
@@ -586,7 +590,7 @@ private final class EditorTimeline: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let middle = bounds.midY
         let track = CGRect(x: inset, y: middle - 8, width: trackWidth, height: 16)
-        NSColor(calibratedWhite: 0.26, alpha: 1).setFill()
+        NSColor.quaternaryLabelColor.setFill()
         NSBezierPath(roundedRect: track, xRadius: 8, yRadius: 8).fill()
         guard duration > 0 else { return }
 
@@ -594,7 +598,7 @@ private final class EditorTimeline: NSView {
         accent.withAlphaComponent(0.30).setFill()
         NSBezierPath(roundedRect: selection, xRadius: 6, yRadius: 6).fill()
 
-        NSColor.white.setFill()
+        NSColor.labelColor.setFill()
         let cursor = CGRect(x: x(position) - 1, y: middle - 12, width: 2, height: 24)
         NSBezierPath(roundedRect: cursor, xRadius: 1, yRadius: 1).fill()
         // Draw the handles over the playhead so both range endpoints stay visible.
@@ -602,7 +606,7 @@ private final class EditorTimeline: NSView {
             let handle = CGRect(x: center - 5, y: middle - 10, width: 10, height: 20)
             accent.setFill()
             NSBezierPath(roundedRect: handle, xRadius: 4, yRadius: 4).fill()
-            NSColor(calibratedWhite: 0.18, alpha: 1).setFill()
+            (effectiveAppearance.kap2IsDark ? NSColor.black : .white).withAlphaComponent(0.85).setFill()
             NSBezierPath(roundedRect: CGRect(x: center - 0.75, y: middle - 4, width: 1.5, height: 8),
                          xRadius: 0.75, yRadius: 0.75).fill()
         }

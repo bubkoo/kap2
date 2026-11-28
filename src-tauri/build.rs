@@ -2,9 +2,15 @@ use std::{env, path::PathBuf, process::Command};
 
 fn main() {
     let sources = [
+        "native/Appearance.swift",
+        "native/CaptureTarget.swift",
+        "native/AreaGeometry.swift",
         "native/RegionPicker.swift",
+        "native/WindowPicker.swift",
+        "native/WindowActivation.swift",
         "native/RecordingShortcut.swift",
         "native/Recorder.swift",
+        "native/RecorderMenu.swift",
         "native/RecordingJoin.swift",
         "native/Editor.swift",
         "native/RecordingLibrary.swift",
