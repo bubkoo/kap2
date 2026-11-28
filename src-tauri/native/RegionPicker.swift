@@ -14,12 +14,13 @@ final class RegionPicker: NSObject {
     private var activeDisplay: CGDirectDisplayID?
     private let candidates: [SCWindow]
     private let complete: (CaptureRegion?) -> Void
-    private let modeControl = NSSegmentedControl(labels: ["区域", "窗口", "全屏"], trackingMode: .selectOne, target: nil, action: nil)
+    private let modeControl = NSSegmentedControl(labels: ["Area", "Window", "Full Screen"], trackingMode: .selectOne, target: nil, action: nil)
     private let ratios = NSPopUpButton()
     private let windowList = NSPopUpButton()
-    private let dimensions = NSTextField(labelWithString: "拖动设置选区")
+    private let dimensions = NSTextField(labelWithString: "Drag to select an area")
     private let record = NSButton()
     private var toolbar: NSPanel?
+    private weak var toolbarControls: NSStackView?
     private var keyMonitor: Any?
     private var finished = false
 
@@ -39,7 +40,7 @@ final class RegionPicker: NSObject {
             window.setFrame(screen.frame, display: false)
             window.isOpaque = false
             window.backgroundColor = .clear
-            window.title = "Kap2 录制选区"
+            window.title = "Kap2 Capture Area"
             window.setAccessibilityLabel(window.title)
             window.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 2)
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -50,7 +51,7 @@ final class RegionPicker: NSObject {
             window.contentView = view
             view.setAccessibilityElement(true)
             view.setAccessibilityRole(.group)
-            view.setAccessibilityLabel("拖动建立、移动或缩放录制区域，按 Esc 取消")
+            view.setAccessibilityLabel("Drag to select, move or resize the recording area. Press Esc to cancel.")
             window.initialFirstResponder = view
             windows.append((displayID, window, view))
             overlays[displayID] = view
@@ -87,36 +88,37 @@ final class RegionPicker: NSObject {
         modeControl.selectedSegment = Mode.region.rawValue
         modeControl.target = self
         modeControl.action = #selector(changeMode)
-        ratios.addItems(withTitles: ["自由比例", "16:9", "4:3", "1:1"])
+        ratios.addItems(withTitles: ["Freeform", "16:9", "4:3", "1:1"])
         ratios.target = self
         ratios.action = #selector(changeRatio)
         windowList.target = self
         windowList.action = #selector(changeWindow)
         for window in candidates {
-            let app = window.owningApplication?.applicationName ?? "窗口"
+            let app = window.owningApplication?.applicationName ?? "Window"
             let title = window.title.flatMap { $0.isEmpty ? nil : "\(app) · \($0)" } ?? app
             let distinct = windowList.item(withTitle: title) == nil ? title : "\(title) · \(window.windowID)"
             windowList.addItem(withTitle: distinct)
         }
         windowList.selectItem(at: candidates.isEmpty ? -1 : 0)
-        windowList.setAccessibilityLabel("选择录制窗口")
-        ratios.setAccessibilityLabel("选区比例")
+        windowList.setAccessibilityLabel("Recording Window")
+        ratios.setAccessibilityLabel("Aspect Ratio")
         dimensions.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         dimensions.textColor = .secondaryLabelColor
-        record.title = "录制"
+        record.title = "Record"
         record.bezelStyle = .rounded
         record.contentTintColor = NSColor(calibratedRed: 1, green: 0.69, blue: 0.74, alpha: 1)
         record.target = self
         record.action = #selector(startRecording)
-        let cancel = NSButton(title: "取消", target: self, action: #selector(cancelRecording))
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelRecording))
         let controls = NSStackView(views: [modeControl, ratios, windowList, dimensions, cancel, record])
+        toolbarControls = controls
         controls.alignment = .centerY
         controls.spacing = 10
         controls.translatesAutoresizingMaskIntoConstraints = false
 
         let panel = SelectionPanel(contentRect: CGRect(x: 0, y: 0, width: 580, height: 58),
                                    styleMask: [.borderless], backing: .buffered, defer: false)
-        panel.title = "Kap2 录前工具条"
+        panel.title = "Kap2 Recording Toolbar"
         panel.setAccessibilityLabel(panel.title)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -194,14 +196,22 @@ final class RegionPicker: NSObject {
         let selected = mode == .region ? view?.selection.size : view?.bounds.size
         if mode == .window {
             record.isEnabled = selectedWindow != nil
-            dimensions.stringValue = selectedWindow == nil ? "没有可录窗口" : "录制所选窗口"
+            dimensions.stringValue = selectedWindow == nil ? "No windows available" : "Record selected window"
         } else if let selected, selected.width >= 4, selected.height >= 4 {
             let scale = view?.window?.backingScaleFactor ?? 1
             dimensions.stringValue = "\(Int(selected.width * scale) / 2 * 2) × \(Int(selected.height * scale) / 2 * 2) px"
             record.isEnabled = true
         } else {
-            dimensions.stringValue = "拖动设置选区"
+            dimensions.stringValue = "Drag to select an area"
             record.isEnabled = false
+        }
+        if let toolbar, let controls = toolbarControls {
+            let available = toolbar.screen?.visibleFrame ?? toolbar.frame
+            let width = min(available.width - 24, max(580, ceil(controls.fittingSize.width) + 28))
+            var frame = toolbar.frame
+            frame.origin.x = min(max(available.minX + 12, frame.midX - width / 2), available.maxX - width - 12)
+            frame.size.width = width
+            toolbar.setFrame(frame, display: true)
         }
     }
 
@@ -334,7 +344,7 @@ private final class SelectionView: NSView {
 
         if shown.isEmpty {
             if allowsRegionEditing && highlight == nil {
-                drawPill("拖动选区，再点录制    ·    Esc 取消", centerX: bounds.midX, top: 44)
+                drawPill("Select an area, then click Record    ·    Esc to cancel", centerX: bounds.midX, top: 44)
             }
         } else {
             let outline = shown.insetBy(dx: 0.5, dy: 0.5)

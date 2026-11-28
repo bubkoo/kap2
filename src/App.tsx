@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 
-type Action = "choose_region" | "stop_recording" | "open_recordings";
+type Action = "choose_region" | "stop_recording" | "open_recordings" | "show_history";
 
 export default function App() {
   const [error, setError] = useState("");
@@ -13,7 +13,7 @@ export default function App() {
   useEffect(() => {
     invoke<number>("audio_preferences")
       .then(setSources)
-      .catch(() => setError("无法读取录音设置。"))
+      .catch(() => setError("Could not load audio settings."))
       .finally(() => setUpdatingAudio(false));
   }, []);
 
@@ -27,7 +27,7 @@ export default function App() {
         microphone: Boolean(next & 2),
       }));
     } catch {
-      setError("无法保存录音设置，请重试。");
+      setError("Could not save audio settings. Please try again.");
     } finally {
       setUpdatingAudio(false);
     }
@@ -38,7 +38,7 @@ export default function App() {
     try {
       await invoke(action);
     } catch {
-      setError("操作暂时不可用，请从菜单栏重试。");
+      setError("Action unavailable. Please try again from the menu bar.");
     }
   }
 
@@ -48,25 +48,26 @@ export default function App() {
         <span className="record-mark" aria-hidden="true" />
         <h1>Kap2</h1>
       </header>
-      <div className="audio-options" aria-label="录制音频">
+      <div className="audio-options" aria-label="Recording Audio">
         <label>
           <input type="checkbox" checked={Boolean(sources & 1)} disabled={updatingAudio}
             onChange={(event) => void updateAudio(1, event.currentTarget.checked)} />
-          系统声音
+          System Audio
         </label>
         <label>
           <input type="checkbox" checked={Boolean(sources & 2)} disabled={updatingAudio}
             onChange={(event) => void updateAudio(2, event.currentTarget.checked)} />
-          麦克风
+          Microphone
         </label>
       </div>
       <button className="primary" disabled={updatingAudio} onClick={() => void perform("choose_region")}>
-        框选并录制
+        Select Area & Record
       </button>
       <div className="actions">
-        <button onClick={() => void perform("stop_recording")}>停止录制</button>
-        <button onClick={() => void perform("open_recordings")}>录制文件</button>
+        <button onClick={() => void perform("stop_recording")}>Stop Recording</button>
+        <button onClick={() => void perform("show_history")}>Recording History</button>
       </div>
+      <p className="drop-hint">Drop an MP4 to edit</p>
       {error && <p role="alert">{error}</p>}
     </main>
   );

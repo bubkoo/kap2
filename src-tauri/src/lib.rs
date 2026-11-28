@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::{ffi::CString, sync::OnceLock};
 
 use tauri::{
     ActivationPolicy, Manager,
@@ -22,13 +22,13 @@ extern "C" fn update_status(status: i32) {
         return;
     }
     let title = match status {
-        1 => "Kap2 · 框选",
-        2 => "Kap2 · 启动中",
-        3 => "● Kap2 · 录制中",
-        4 => "Kap2 · 保存中",
-        6 => "Kap2 · 已暂停",
-        7 => "Kap2 · 暂停中",
-        8 => "Kap2 · 继续中",
+        1 => "Kap2 · Select Area",
+        2 => "Kap2 · Starting",
+        3 => "● Kap2 · Recording",
+        4 => "Kap2 · Saving",
+        6 => "Kap2 · Paused",
+        7 => "Kap2 · Pausing",
+        8 => "Kap2 · Resuming",
         _ => "Kap2",
     };
     if let Some(app) = APP.get() {
@@ -38,15 +38,15 @@ extern "C" fn update_status(status: i32) {
         if let Some(menu) = app.try_state::<RecordingMenu>() {
             let _ = menu.select.set_enabled(status == 0);
             let _ = menu.pause.set_text(if matches!(status, 6 | 8) {
-                "继续录制"
+                "Resume Recording"
             } else {
-                "暂停录制"
+                "Pause Recording"
             });
             let _ = menu.pause.set_enabled(matches!(status, 3 | 6));
             let _ = menu.stop.set_text(if status == 1 {
-                "取消框选"
+                "Cancel Selection"
             } else {
-                "停止录制"
+                "Stop Recording"
             });
             let _ = menu.stop.set_enabled(matches!(status, 1..=3 | 6..=8));
         }
@@ -62,6 +62,8 @@ unsafe extern "C" {
     fn kap2_stop_recording();
     fn kap2_toggle_recording_pause();
     fn kap2_open_recordings();
+    fn kap2_show_history();
+    fn kap2_import_recordings(encoded: *const std::ffi::c_char);
     fn kap2_can_quit() -> bool;
 }
 
@@ -91,6 +93,12 @@ fn stop_recording(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn show_history(app: tauri::AppHandle) -> Result<(), String> {
+    app.run_on_main_thread(|| unsafe { kap2_show_history() })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn open_recordings(app: tauri::AppHandle) -> Result<(), String> {
     app.run_on_main_thread(|| unsafe { kap2_open_recordings() })
         .map_err(|error| error.to_string())
@@ -103,8 +111,21 @@ pub fn run() {
             set_audio_preferences,
             choose_region,
             stop_recording,
+            show_history,
             open_recordings
         ])
+        .on_webview_event(|webview, event| {
+            if let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                let paths: Vec<_> = paths.iter().map(|path| path.to_string_lossy()).collect();
+                if let Ok(encoded) = serde_json::to_string(&paths) {
+                    // JSON escapes NUL, so the C string owns the entire payload during the call.
+                    let encoded = CString::new(encoded).expect("JSON contains no NUL");
+                    let _ = webview.app_handle().run_on_main_thread(move || unsafe {
+                        kap2_import_recordings(encoded.as_ptr());
+                    });
+                }
+            }
+        })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -115,17 +136,23 @@ pub fn run() {
             app.set_activation_policy(ActivationPolicy::Accessory);
             // Register a native global hotkey before displaying its hint.
             let select_label = if unsafe { kap2_register_recording_shortcut() } {
-                "准备录制  ⌥⇧R"
+                "Prepare Recording  ⌥⇧R"
             } else {
-                "准备录制"
+                "Prepare Recording"
             };
             let select = MenuItem::with_id(app, "select", select_label, true, None::<&str>)?;
-            let pause = MenuItem::with_id(app, "pause", "暂停录制", false, None::<&str>)?;
-            let stop = MenuItem::with_id(app, "stop", "停止录制", false, None::<&str>)?;
-            let files = MenuItem::with_id(app, "files", "打开录制文件夹", true, None::<&str>)?;
-            let panel = MenuItem::with_id(app, "panel", "打开 Kap2", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出 Kap2", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&select, &pause, &stop, &files, &panel, &quit])?;
+            let pause = MenuItem::with_id(app, "pause", "Pause Recording", false, None::<&str>)?;
+            let stop = MenuItem::with_id(app, "stop", "Stop Recording", false, None::<&str>)?;
+            let history =
+                MenuItem::with_id(app, "history", "Recording History", true, None::<&str>)?;
+            let files =
+                MenuItem::with_id(app, "files", "Open Recordings Folder", true, None::<&str>)?;
+            let panel = MenuItem::with_id(app, "panel", "Open Kap2", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit Kap2", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[&select, &pause, &stop, &history, &files, &panel, &quit],
+            )?;
             TrayIconBuilder::with_id("recorder")
                 .title("Kap2")
                 .menu(&menu)
@@ -140,6 +167,7 @@ pub fn run() {
                                 "stop" => kap2_stop_recording(),
                                 "pause" => kap2_toggle_recording_pause(),
                                 "files" => kap2_open_recordings(),
+                                "history" => kap2_show_history(),
                                 "panel" => {
                                     if let Some(window) = handle.get_webview_window("main") {
                                         let _ = window.show();

@@ -3,9 +3,14 @@ import AVFoundation
 
 @MainActor
 final class Editor: NSWindowController {
+    var onShowHistory: (() -> Void)?
+    var onImport: (([URL]) -> Void)?
+    private let library = RecordingLibrary.shared
+    private var entryID: UUID?
+    private var restoring = false
     private let player = AVPlayer()
     private let preview = CropPreview(frame: .zero)
-    private let cropStatus = NSTextField(labelWithString: "全画面")
+    private let cropStatus = NSTextField(labelWithString: "Full Frame")
     private var videoSize = CGSize.zero
     private var crop: CGRect?
     private let timeline = EditorTimeline(frame: .zero)
@@ -27,7 +32,7 @@ final class Editor: NSWindowController {
     private let exportStatus = NSTextField(labelWithString: "")
     private let gifSize = NSPopUpButton()
     private let gifFPS = NSPopUpButton()
-    private let gifEstimate = NSTextField(labelWithString: "正在加载…")
+    private let gifEstimate = NSTextField(labelWithString: "Loading…")
     private let gifSizes = [240, 360, 480, 720, 1080]
     private let gifFrameRates = [6, 8, 12, 16, 20, 25]
     private var estimateTask: Task<Void, Never>?
@@ -44,7 +49,7 @@ final class Editor: NSWindowController {
             backing: .buffered, defer: false
         )
         super.init(window: window)
-        window.title = "Kap2 · 编辑录制"
+        window.title = "Kap2 · Editor"
         window.minSize = NSSize(width: 480, height: 520)
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
@@ -59,13 +64,14 @@ final class Editor: NSWindowController {
             self.crop = crop
             let size = crop?.size ?? videoSize
             cropStatus.stringValue = size.width > 0
-                ? "画面裁切  \(Int(size.width)) × \(Int(size.height)) px"
-                : "画面裁切"
+                ? "Crop  \(Int(size.width)) × \(Int(size.height)) px"
+                : "Crop"
             scheduleGIFEstimate()
+            persistEdits()
         }
         let cropControls = NSStackView(views: [
             cropStatus,
-            NSButton(title: "恢复全画面", target: self, action: #selector(resetCrop))
+            NSButton(title: "Reset Crop", target: self, action: #selector(resetCrop))
         ])
         cropControls.spacing = 10
 
@@ -77,19 +83,19 @@ final class Editor: NSWindowController {
         selection.textColor = .secondaryLabelColor
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let playbackRow = NSStackView(views: [playback, position, spacer, selection])
+        let playbackRow = NSStackView(views: [playback, position, spacer, NSButton(title: "Recording History", target: self, action: #selector(showHistory)), selection])
         playbackRow.spacing = 10
 
         formatPicker.selectedSegment = 0
-        formatPicker.setAccessibilityLabel("导出格式")
+        formatPicker.setAccessibilityLabel("Export Format")
         formatPicker.target = self
         formatPicker.action = #selector(formatChanged)
-        exportButton.title = "导出 MP4"
+        exportButton.title = "Export MP4"
         exportButton.bezelStyle = .rounded
         exportButton.keyEquivalent = ""
         exportButton.target = self
         exportButton.action = #selector(saveSelectedFormat)
-        cancelExport.title = "取消"
+        cancelExport.title = "Cancel"
         cancelExport.target = self
         cancelExport.action = #selector(cancel)
         let exportRow = NSStackView(views: [formatPicker, exportButton, cancelExport])
@@ -97,25 +103,25 @@ final class Editor: NSWindowController {
         exportStatus.maximumNumberOfLines = 2
         exportStatus.lineBreakMode = .byTruncatingMiddle
         exportStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        resultActions.addArrangedSubview(NSButton(title: "复制文件", target: self, action: #selector(copyResult)))
-        resultActions.addArrangedSubview(NSButton(title: "打开成片", target: self, action: #selector(openResult)))
+        resultActions.addArrangedSubview(NSButton(title: "Copy File", target: self, action: #selector(copyResult)))
+        resultActions.addArrangedSubview(NSButton(title: "Open Video", target: self, action: #selector(openResult)))
         resultActions.spacing = 8
         let resultRow = NSStackView(views: [exportStatus, resultActions])
         resultRow.spacing = 10
 
         gifSize.addItems(withTitles: gifSizes.map { "\($0) px" })
         gifSize.selectItem(at: gifSizes.firstIndex(of: 720) ?? 0)
-        gifSize.setAccessibilityLabel("GIF 最长边")
+        gifSize.setAccessibilityLabel("GIF Longest Side")
         gifFPS.addItems(withTitles: gifFrameRates.map { "\($0) fps" })
         gifFPS.selectItem(at: gifFrameRates.firstIndex(of: 12) ?? 0)
-        gifFPS.setAccessibilityLabel("GIF 帧率")
+        gifFPS.setAccessibilityLabel("GIF Frame Rate")
         for popup in [gifSize, gifFPS] {
             popup.target = self
             popup.action = #selector(gifSettingsChanged)
         }
         let gifOptions = NSStackView(views: [
-            NSTextField(labelWithString: "GIF 最长边"), gifSize,
-            NSTextField(labelWithString: "帧率"), gifFPS
+            NSTextField(labelWithString: "GIF Longest Side"), gifSize,
+            NSTextField(labelWithString: "Frame Rate"), gifFPS
         ])
         gifOptions.alignment = .centerY
         gifOptions.spacing = 8
@@ -146,7 +152,8 @@ final class Editor: NSWindowController {
         content.alignment = .leading
         content.spacing = 12
         content.translatesAutoresizingMaskIntoConstraints = false
-        let root = NSView()
+        let root = FileDropView()
+        root.onDrop = { [weak self] urls in self?.onImport?(urls) }
         root.addSubview(content)
         window.contentView = root
         NSLayoutConstraint.activate([
@@ -185,21 +192,39 @@ final class Editor: NSWindowController {
                                                name: NSWindow.willCloseNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowLostFocus),
                                                name: NSWindow.didResignKeyNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(libraryIssue),
+                                               name: RecordingLibrary.issue, object: library)
     }
 
     required init?(coder: NSCoder) { nil }
 
     func showRecording(_ url: URL) {
+        persistEdits()
+        do { try library.flush() } catch { library.report(error) }
+        let entry: RecordingEntry
+        do {
+            entry = try library.register(url)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Could not open video"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+            return
+        }
+        restoring = true
+        entryID = entry.id
+        let saved = library.settings(entry.id)
+        window?.title = "Kap2 · \(url.lastPathComponent)"
         estimateTask?.cancel()
         showHoverFrame(at: nil)
         hoverGenerator = nil
         result = nil
-        gifEstimate.stringValue = "正在加载…"
+        gifEstimate.stringValue = "Loading…"
         videoSize = .zero
         duration = 0
         preview.setVideoSize(.zero)
         source = url
-        exportStatus.stringValue = ""
+        exportStatus.stringValue = library.lastError ?? (exportTask == nil ? "" : "Finishing the previous export…")
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         player.pause()
@@ -207,7 +232,7 @@ final class Editor: NSWindowController {
         refreshExportActions()
         timeline.reset(duration: 0)
         setPosition(0)
-        selection.stringValue = "正在加载…"
+        selection.stringValue = "Loading…"
         updatePlaybackButton()
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -217,19 +242,28 @@ final class Editor: NSWindowController {
             do {
                 let length = try await asset.load(.duration).seconds
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                    if player.currentItem === item { selection.stringValue = "无法加载视频画面" }
+                    if player.currentItem === item { selection.stringValue = "Could not load the video track" }
                     return
                 }
                 let geometry = try await VideoGeometry.load(track)
                 guard player.currentItem === item else { return }
                 guard length.isFinite, length > 0 else {
-                    selection.stringValue = "视频时长无效"
+                    selection.stringValue = "Invalid video duration"
                     return
                 }
                 videoSize = geometry.size
                 preview.setVideoSize(videoSize)
                 duration = length
-                timeline.reset(duration: length)
+                timeline.reset(duration: length, start: saved.start, end: saved.end)
+                preview.restoreCrop(saved.crop)
+                formatPicker.selectedSegment = saved.format == "gif" ? 1 : 0
+                gifSize.selectItem(at: gifSizes.firstIndex(of: saved.gifSide) ?? gifSizes.firstIndex(of: 720)!)
+                gifFPS.selectItem(at: gifFrameRates.firstIndex(of: saved.gifFPS) ?? gifFrameRates.firstIndex(of: 12)!)
+                restoring = false
+                library.updateMetadata(entry.id, duration: length, size: videoSize)
+                setPosition(timeline.start)
+                seek(to: timeline.start)
+                persistEdits()
                 let generator = AVAssetImageGenerator(asset: asset)
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 320, height: 180)
@@ -242,10 +276,23 @@ final class Editor: NSWindowController {
                 refreshExportActions()
             } catch {
                 if player.currentItem === item {
-                    selection.stringValue = "无法加载视频"
+                    selection.stringValue = "Could not load video"
                 }
             }
         }
+    }
+
+    @objc private func showHistory() { onShowHistory?() }
+
+    @objc private func libraryIssue() {
+        exportStatus.stringValue = library.lastError ?? ""
+        refreshExportActions()
+    }
+
+    private func persistEdits() {
+        guard !restoring, duration > 0, let entryID else { return }
+        library.updateSettings(entryID, EditSettings(start: timeline.start, end: timeline.end, crop: crop,
+            format: selectedFormat.rawValue, gifSide: gifSettings.longestSide, gifFPS: gifSettings.fps))
     }
 
     @objc private func resetCrop() { preview.resetCrop() }
@@ -257,16 +304,17 @@ final class Editor: NSWindowController {
 
     @objc private func gifSettingsChanged() {
         scheduleGIFEstimate()
+        persistEdits()
     }
 
     private func scheduleGIFEstimate() {
         let previous = estimateTask
         previous?.cancel()
-        guard selectedFormat == .gif, let source, duration > 0, window?.isVisible == true else { return }
+        guard !restoring, selectedFormat == .gif, let source, duration > 0, window?.isVisible == true else { return }
         let range = CMTimeRange(start: time(timeline.start), end: time(timeline.end))
         let crop = crop
         let settings = gifSettings
-        gifEstimate.stringValue = "正在预估 GIF…"
+        gifEstimate.stringValue = "Estimating GIF size…"
         let debounceUntil = ContinuousClock.now.advanced(by: .milliseconds(240))
         estimateTask = Task { [weak self] in
             await previous?.value
@@ -277,10 +325,10 @@ final class Editor: NSWindowController {
                 let bytes = try await VideoExport.estimateGIF(source: source, range: range, settings: settings, crop: crop)
                 try Task.checkCancellation()
                 let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-                self?.gifEstimate.stringValue = "GIF 约 \(formatted)"
+                self?.gifEstimate.stringValue = "GIF ≈ \(formatted)"
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.gifEstimate.stringValue = "暂时无法预估 GIF，调整设置后重试。"
+                self?.gifEstimate.stringValue = "Estimate unavailable. Adjust the GIF settings to try again."
             }
         }
     }
@@ -290,6 +338,7 @@ final class Editor: NSWindowController {
     @objc private func formatChanged() {
         refreshExportActions()
         scheduleGIFEstimate()
+        persistEdits()
     }
 
     @objc private func saveSelectedFormat() { save(selectedFormat) }
@@ -299,24 +348,27 @@ final class Editor: NSWindowController {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         exportStatus.stringValue = pasteboard.writeObjects([result as NSURL])
-            ? "已复制 \(result.lastPathComponent)" : "无法复制文件"
+            ? "Copied \(result.lastPathComponent)" : "Could not copy the file"
     }
 
     @objc private func openResult() {
         guard let result else { return }
-        if !NSWorkspace.shared.open(result) { exportStatus.stringValue = "无法打开成片" }
+        if !NSWorkspace.shared.open(result) { exportStatus.stringValue = "Could not open the exported file" }
     }
 
     @objc private func cancel() {
         exportTask?.cancel()
         cancelExport.isEnabled = false
-        exportStatus.stringValue = "正在取消…"
+        exportStatus.stringValue = "Canceling…"
     }
 
     private func refreshExportActions() {
         let canExport = duration > 0 && exportTask == nil && !selectingDestination
+        formatPicker.isEnabled = duration > 0
+        gifSize.isEnabled = duration > 0
+        gifFPS.isEnabled = duration > 0
         exportButton.isEnabled = canExport
-        exportButton.title = "导出 \(selectedFormat.rawValue.uppercased())"
+        exportButton.title = "Export \(selectedFormat.rawValue.uppercased())"
         gifSettingsRow?.isHidden = selectedFormat != .gif
         resultActions.isHidden = result == nil
         resultRow?.isHidden = exportStatus.stringValue.isEmpty
@@ -333,7 +385,7 @@ final class Editor: NSWindowController {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.contentType]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-剪辑." + format.rawValue
+        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-edited." + format.rawValue
         selectingDestination = true
         refreshExportActions()
         panel.beginSheetModal(for: window) { [weak self] response in
@@ -348,20 +400,21 @@ final class Editor: NSWindowController {
 
     private func export(_ format: VideoExport, source: URL, destination: URL, range: CMTimeRange, settings: GIFSettings, crop: CGRect?) {
         result = nil
-        exportStatus.stringValue = "正在导出 \(format.rawValue.uppercased())…"
+        exportStatus.stringValue = "Exporting \(format.rawValue.uppercased())…"
         exportTask = Task {
             defer {
                 exportTask = nil
+                if self.source != source { exportStatus.stringValue = library.lastError ?? "" }
                 refreshExportActions()
             }
             do {
                 try await format.write(source: source, destination: destination, range: range, gifSettings: settings, crop: crop)
                 guard self.source == source else { return }
                 result = destination
-                exportStatus.stringValue = "已导出 \(destination.lastPathComponent)"
+                exportStatus.stringValue = "Exported \(destination.lastPathComponent)"
             } catch {
                 guard self.source == source else { return }
-                exportStatus.stringValue = Task.isCancelled ? "已取消导出" : "导出失败：\(error.localizedDescription)"
+                exportStatus.stringValue = Task.isCancelled ? "Export canceled" : "Export failed. \(error.localizedDescription)"
             }
         }
     }
@@ -418,6 +471,8 @@ final class Editor: NSWindowController {
     @objc private func windowLostFocus() { showHoverFrame(at: nil) }
 
     @objc private func windowClosing() {
+        persistEdits()
+        do { try library.flush() } catch { library.report(error) }
         estimateTask?.cancel()
         showHoverFrame(at: nil)
         player.pause()
@@ -436,6 +491,7 @@ final class Editor: NSWindowController {
         if part != .playhead {
             updateRange()
             scheduleGIFEstimate()
+            persistEdits()
         }
         setPosition(seconds)
         seek(to: seconds)
@@ -448,7 +504,7 @@ final class Editor: NSWindowController {
 
     private func updatePlaybackButton() {
         let playing = player.rate != 0
-        let title = playing ? "暂停" : "播放选区"
+        let title = playing ? "Pause" : "Play Selection"
         playback.image = NSImage(systemSymbolName: playing ? "pause.fill" : "play.fill", accessibilityDescription: title)
         playback.imagePosition = .imageOnly
         playback.setAccessibilityLabel(title)
@@ -509,16 +565,18 @@ private final class EditorTimeline: NSView {
 
     override var acceptsFirstResponder: Bool { duration > 0 }
 
-    func reset(duration: Double) {
+    func reset(duration: Double, start proposedStart: Double = 0, end proposedEnd: Double? = nil) {
         self.duration = duration
-        start = 0
-        end = duration
-        position = 0
+        let minimum = min(duration, 0.05)
+        start = proposedStart.isFinite ? min(max(0, proposedStart), max(0, duration - minimum)) : 0
+        let requestedEnd = proposedEnd ?? duration
+        end = requestedEnd.isFinite ? min(duration, max(start + minimum, requestedEnd)) : duration
+        position = start
         draggedPart = nil
         setAccessibilityElement(true)
         setAccessibilityRole(.slider)
-        setAccessibilityLabel("播放与裁剪时间轴")
-        setAccessibilityHelp("左右方向键定位。按住 Option 调整起点，按住 Shift 调整终点。")
+        setAccessibilityLabel("Playback and trim timeline")
+        setAccessibilityHelp("Use Left and Right to seek. Hold Option to adjust the start, or Shift to adjust the end.")
     }
 
     override func accessibilityValue() -> Any? { position }

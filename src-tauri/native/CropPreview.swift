@@ -50,6 +50,7 @@ final class CropPreview: NSView {
 
     func setVideoSize(_ size: CGSize) { outline.setVideoSize(size) }
     func resetCrop() { outline.resetCrop() }
+    func restoreCrop(_ crop: CGRect?) { outline.restoreCrop(crop) }
 }
 
 private final class CropOverlay: NSView {
@@ -75,6 +76,25 @@ private final class CropOverlay: NSView {
         drag = nil
         crop = CGRect(origin: .zero, size: imageSize)
         onChange?(nil)
+        needsDisplay = true
+    }
+
+    func restoreCrop(_ proposed: CGRect?) {
+        guard let proposed,
+              [proposed.minX, proposed.minY, proposed.width, proposed.height].allSatisfy({ $0.isFinite }) else {
+            resetCrop()
+            return
+        }
+        let full = CGRect(x: 0, y: 0, width: floor(imageSize.width / 2) * 2, height: floor(imageSize.height / 2) * 2)
+        let selection = proposed.standardized.intersection(full)
+        guard !selection.isNull, selection.width >= min(16, full.width),
+              selection.height >= min(16, full.height), !full.isEmpty else {
+            resetCrop()
+            return
+        }
+        crop = CGRect(x: floor(selection.minX / 2) * 2, y: floor(selection.minY / 2) * 2,
+                      width: floor(selection.width / 2) * 2, height: floor(selection.height / 2) * 2)
+        onChange?(crop == CGRect(origin: .zero, size: imageSize) ? nil : crop)
         needsDisplay = true
     }
 

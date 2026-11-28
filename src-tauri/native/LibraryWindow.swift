@@ -1,0 +1,266 @@
+import AppKit
+import AVFoundation
+import UniformTypeIdentifiers
+
+@MainActor
+final class FileDropView: NSView {
+    var onDrop: (([URL]) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+        wantsLayer = true
+        layer?.cornerRadius = 20
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func urls(_ sender: any NSDraggingInfo) -> [URL] {
+        let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [NSURL] ?? []
+        return files.map { $0 as URL }
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let valid = urls(sender).contains { $0.pathExtension.lowercased() == "mp4" }
+        layer?.borderWidth = valid ? 2 : 0
+        layer?.borderColor = NSColor.systemPurple.cgColor
+        return valid ? .copy : []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { layer?.borderWidth = 0 }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        layer?.borderWidth = 0
+        let files = urls(sender)
+        guard !files.isEmpty else { return false }
+        onDrop?(files)
+        return true
+    }
+}
+
+@MainActor
+private final class HistoryList: NSStackView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor
+final class LibraryWindow: NSWindowController {
+    private let library: RecordingLibrary
+    private let onOpen: (URL) -> Void
+    private let list = HistoryList(frame: CGRect(x: 0, y: 0, width: 640, height: 1))
+    private let scroll = NSScrollView()
+    private let status = NSTextField(wrappingLabelWithString: "")
+    private var loadTask: Task<Void, Never>?
+    private var thumbnails: [UUID: (RecordingEntry.Fingerprint, NSImage)] = [:]
+
+    init(library: RecordingLibrary = .shared, onOpen: @escaping (URL) -> Void) {
+        self.library = library
+        self.onOpen = onOpen
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 680, height: 540),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = "Kap2 · Recording History"
+        window.minSize = NSSize(width: 560, height: 360)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
+        window.isReleasedWhenClosed = false
+        window.center()
+
+        let hint = NSTextField(labelWithString: "Drop an MP4 to edit")
+        hint.textColor = .secondaryLabelColor
+        let importButton = NSButton(title: "Import MP4…", target: self, action: #selector(chooseFiles))
+        let header = NSStackView(views: [hint, NSView(), importButton])
+        header.spacing = 12
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 10
+        list.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        list.autoresizingMask = [.width]
+        scroll.documentView = list
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        status.textColor = .secondaryLabelColor
+        status.maximumNumberOfLines = 2
+        let content = NSStackView(views: [header, scroll, status])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 10
+        content.translatesAutoresizingMaskIntoConstraints = false
+        let root = FileDropView()
+        root.onDrop = { [weak self] urls in self?.importFiles(urls) }
+        root.addSubview(content)
+        window.contentView = root
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            content.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            header.widthAnchor.constraint(equalTo: content.widthAnchor),
+            scroll.widthAnchor.constraint(equalTo: content.widthAnchor),
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
+            status.widthAnchor.constraint(equalTo: content.widthAnchor)
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(libraryChanged),
+            name: RecordingLibrary.changed, object: library)
+        NotificationCenter.default.addObserver(self, selector: #selector(libraryIssue),
+            name: RecordingLibrary.issue, object: library)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowClosing),
+            name: NSWindow.willCloseNotification, object: window)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func present() {
+        library.scanRecordings()
+        showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        reload()
+    }
+
+    func importFiles(_ urls: [URL]) {
+        var first: URL?
+        var failures: [String] = []
+        for url in urls {
+            do {
+                let entry = try library.register(url)
+                if first == nil { first = try library.sourceURL(entry.id) }
+            } catch {
+                failures.append("\(url.lastPathComponent) · \(error.localizedDescription)")
+            }
+        }
+        reload()
+        if let first { onOpen(first) }
+        else { present() }
+        status.stringValue = failures.joined(separator: "\n")
+    }
+
+    @objc private func chooseFiles() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.mpeg4Movie]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.beginSheetModal(for: window) { [weak self] result in
+            if result == .OK { self?.importFiles(panel.urls) }
+        }
+    }
+
+    @objc private func openEntry(_ sender: NSButton) {
+        guard let value = sender.identifier?.rawValue, let id = UUID(uuidString: value) else { return }
+        do { onOpen(try library.sourceURL(id)) }
+        catch { status.stringValue = error.localizedDescription }
+    }
+
+    @objc private func libraryChanged() {
+        if window?.isVisible == true { reload() }
+    }
+
+    @objc private func libraryIssue() { status.stringValue = library.lastError ?? "" }
+
+    @objc private func windowClosing() {
+        loadTask?.cancel()
+        do { try library.flush() } catch { library.report(error) }
+    }
+
+    private func reload() {
+        loadTask?.cancel()
+        for view in list.arrangedSubviews {
+            list.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        status.stringValue = library.lastError ?? ""
+        let entries = library.recordings
+        var rows: [(RecordingEntry, NSImageView, NSTextField)] = []
+        if entries.isEmpty {
+            let empty = NSTextField(labelWithString: "No recordings yet. Drop an MP4 here or start recording.")
+            empty.textColor = .secondaryLabelColor
+            list.addArrangedSubview(empty)
+        }
+        for entry in entries {
+            let image = NSImageView()
+            image.imageScaling = .scaleProportionallyUpOrDown
+            image.wantsLayer = true
+            image.layer?.cornerRadius = 10
+            image.layer?.masksToBounds = true
+            image.layer?.backgroundColor = NSColor.black.cgColor
+            if let cached = thumbnails[entry.id], cached.0 == entry.fingerprint { image.image = cached.1 }
+            let name = NSTextField(labelWithString: URL(filePath: entry.path).lastPathComponent)
+            name.lineBreakMode = .byTruncatingMiddle
+            name.font = .systemFont(ofSize: 13, weight: .medium)
+            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let detail = NSTextField(labelWithString: details(entry))
+            detail.textColor = .secondaryLabelColor
+            detail.font = .systemFont(ofSize: 11)
+            detail.lineBreakMode = .byTruncatingTail
+            let labels = NSStackView(views: [name, detail])
+            labels.orientation = .vertical
+            labels.alignment = .leading
+            labels.spacing = 8
+            labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let open = NSButton(title: "Edit", target: self, action: #selector(openEntry(_:)))
+            open.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
+            open.setAccessibilityLabel("Edit \(name.stringValue)")
+            let row = NSStackView(views: [image, labels, open])
+            row.spacing = 14
+            row.alignment = .centerY
+            row.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+            row.wantsLayer = true
+            row.layer?.backgroundColor = NSColor(calibratedWhite: 0.15, alpha: 1).cgColor
+            row.layer?.cornerRadius = 18
+            list.addArrangedSubview(row)
+            NSLayoutConstraint.activate([
+                row.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -16),
+                row.heightAnchor.constraint(equalToConstant: 108),
+                image.widthAnchor.constraint(equalToConstant: 140),
+                image.heightAnchor.constraint(equalToConstant: 80)
+            ])
+            rows.append((entry, image, detail))
+        }
+        list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(1, list.fittingSize.height)))
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            for (entry, image, detail) in rows {
+                guard !Task.isCancelled else { return }
+                do {
+                    let url = try library.sourceURL(entry.id)
+                    let asset = AVURLAsset(url: url)
+                    let duration = try await asset.load(.duration).seconds
+                    guard duration.isFinite, duration > 0,
+                          let track = try await asset.loadTracks(withMediaType: .video).first else {
+                        throw LibraryError.unreadable
+                    }
+                    let geometry = try await VideoGeometry.load(track)
+                    try Task.checkCancellation()
+                    library.updateMetadata(entry.id, duration: duration, size: geometry.size)
+                    var updated = entry
+                    updated.duration = duration
+                    updated.videoSize = geometry.size
+                    detail.stringValue = details(updated)
+                    if image.image == nil {
+                        let generator = AVAssetImageGenerator(asset: asset)
+                        generator.appliesPreferredTrackTransform = true
+                        generator.maximumSize = CGSize(width: 280, height: 160)
+                        let frame = try await generator.image(at: CMTime(seconds: min(1, duration / 2), preferredTimescale: 600))
+                        try Task.checkCancellation()
+                        let thumbnail = NSImage(cgImage: frame.image, size: .zero)
+                        image.image = thumbnail
+                        thumbnails[entry.id] = (entry.fingerprint, thumbnail)
+                    }
+                } catch {
+                    if !Task.isCancelled { detail.stringValue = "Video unavailable. Check its location and format." }
+                }
+            }
+        }
+    }
+
+    private func details(_ entry: RecordingEntry) -> String {
+        let date = entry.recordedAt.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(Locale(identifier: "en_US")))
+        guard let duration = entry.duration, duration.isFinite else { return "\(date)  ·  Loading…" }
+        let seconds = Int(duration)
+        return String(format: "%d:%02d", seconds / 60, seconds % 60) + "  ·  " + date
+    }
+}

@@ -1,24 +1,30 @@
 # Kap2
 
-面向 macOS 的菜单栏录屏工具，使用 Tauri 2 和 Swift ScreenCaptureKit。
+A macOS menu bar screen recorder built with Tauri 2 and Swift ScreenCaptureKit. The interface uses English, a dark appearance and rounded controls.
 
-## 使用
+## Record
 
-1. 从菜单栏选择 **准备录制**，或按 `⌥⇧R` 打开浮动工具条。按系统提示允许录制屏幕。
-2. 选择 **区域**、**窗口**或**全屏**。区域可拖动、拉动四角调整，支持自由比例和 16:9、4:3、1:1。全屏模式下点选要录制的显示器。
-3. 确认目标后点 **录制**。录制开始前可按 Esc 取消。
-4. 菜单栏显示 **● Kap2 · 录制中** 时，可以在菜单中选择 **暂停录制**、**继续录制** 或 **停止录制**。暂停期间的画面和声音从成片中移除，暂停时也可直接停止。
-5. 菜单栏显示 **保存中** 时等待片段合并。完成后视频保存到 `~/Movies/Kap2`，并自动打开编辑器。
+1. Choose **Prepare Recording** from the menu bar, or press `⌥⇧R`. Grant screen recording access when prompted.
+2. Choose **Area**, **Window** or **Full Screen**. Move and resize an area before recording, with Freeform, 16:9, 4:3 or 1:1 proportions. In Full Screen mode, click the display to record.
+3. Click **Record** to begin. Press Esc before recording to cancel.
+4. Use **Pause Recording**, **Resume Recording** and **Stop Recording** from the menu bar. Paused picture and audio are omitted from the result. You can stop while paused.
+5. Wait while the menu bar shows **Saving**. The recording is saved in `~/Movies/Kap2` and opens in the editor.
 
-拒绝授权后，可从 Kap2 的提示打开系统设置，开启权限并重启应用。
+Enable **System Audio** and **Microphone** independently in the Kap2 panel. These preferences also apply to recordings started from the menu bar. The microphone uses the system default input. If permission is denied, use Kap2's recovery prompt to open System Settings, or disable Microphone to continue without it.
 
-## 录制声音
+## Edit and export
 
-在 Kap2 控制面板分别选择「系统声音」和「麦克风」，随后开始框选录制。设置会保留，并同时适用于菜单栏发起的录制。麦克风使用系统默认输入。若系统拒绝麦克风权限，可以关闭麦克风后继续录制屏幕和所选系统声音。
+Use the timeline's two handles to trim time; drag the preview's crop handles to select the picture area. Choose **MP4** or **GIF** and click **Export MP4** or **Export GIF**. GIF options include longest side, frame rate and an estimated file size. The exported file can be copied or opened from the editor. The original video is preserved.
 
-## 开发
+Open **Recording History** from the panel, menu bar or editor to browse thumbnails, durations and dates. Click **Edit** to reopen a recording. Time trim, picture crop, export format and GIF settings are saved separately for each video and restored after restarting Kap2. Existing MP4 recordings in `~/Movies/Kap2` are discovered automatically.
 
-目标平台为 Apple Silicon 和 macOS 15 或更高版本。安装 Node.js、Rust 和包含 macOS 15 或更高版本 SDK 的 Apple Command Line Tools 后运行：
+Drop an MP4 from Finder onto the Kap2 panel, history window or editor to add it to history and open it. The history window also has **Import MP4…**. Imported videos stay in their original location; keep the source files available. Kap2 stores file bookmarks to follow moves when macOS can resolve them, and reports unavailable or unreadable files without discarding saved edits.
+
+History and editing settings are stored in `~/Library/Application Support/Kap2/history.json`. A detected source-file replacement resets its previous editing settings. An unreadable settings file is preserved and reported instead of silently overwritten.
+
+## Develop
+
+Requires Apple Silicon, macOS 15 or newer, Node.js, Rust, and Apple Command Line Tools with a macOS 15 or newer SDK.
 
 ```sh
 npm ci
@@ -26,12 +32,19 @@ npm run tauri dev
 npm run tauri build -- --bundles app
 ```
 
-Swift 采集代码链接进应用进程。屏幕录制权限应授予打包的 Kap2。若需为同一台开发机做临时签名验证：
+Swift capture and editing code runs inside the app process. Grant screen recording permission to the packaged Kap2 app. For temporary local signing:
 
 ```sh
 APPLE_SIGNING_IDENTITY=- npm run tauri build -- --bundles app --debug
 ```
 
-## 里程碑验收
+## Validation
 
-以签名安装包从菜单栏连续录制三次，每次打开新增的 MP4 并播放。另验证首次拒绝权限后可重新授权录制，以及连续执行两次停止只产生一个文件、应用可再次录制。验收记录应注明系统版本、应用提交、签名类型与视频时长和尺寸。
+Signed macOS acceptance records are in [`docs/`](docs). The history store regression covers per-video restoration, file identity, moved/replaced/missing files and corrupt-state preservation:
+
+```sh
+xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
+  src-tauri/native/RecordingLibrary.swift scripts/verify-history.swift \
+  -o /tmp/kap2-verify-history
+/tmp/kap2-verify-history
+```

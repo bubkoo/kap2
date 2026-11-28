@@ -55,6 +55,20 @@ func kap2OpenRecordings() {
     Recorder.shared.openRecordings()
 }
 
+@_cdecl("kap2_show_history")
+@MainActor
+func kap2ShowHistory() {
+    Recorder.shared.showHistory()
+}
+
+@_cdecl("kap2_import_recordings")
+@MainActor
+func kap2ImportRecordings(_ encoded: UnsafePointer<CChar>?) {
+    guard let encoded, let data = String(cString: encoded).data(using: .utf8),
+          let paths = try? JSONDecoder().decode([String].self, from: data) else { return }
+    Recorder.shared.importRecordings(paths.map { URL(filePath: $0) })
+}
+
 @_cdecl("kap2_can_quit")
 @MainActor
 func kap2CanQuit() -> Bool {
@@ -67,7 +81,14 @@ private final class Recorder {
 
     var statusChanged: ((Int32) -> Void)?
 
-    private lazy var editor = Editor()
+    private lazy var editor: Editor = {
+        let editor = Editor()
+        editor.onShowHistory = { [weak self] in self?.showHistory() }
+        editor.onImport = { [weak self] urls in self?.importRecordings(urls) }
+        return editor
+    }()
+    private lazy var history = LibraryWindow { [weak self] url in self?.editor.showRecording(url) }
+    private var discardHistoryOnQuit = false
     private var picker: RegionPicker?
     private var session: Session?
     private var requestingPermission = false
@@ -107,7 +128,7 @@ private final class Recorder {
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
-            showAlert("无法列出录制目标", detail: error.localizedDescription)
+            showAlert("Could not list recording sources", detail: error.localizedDescription)
             return
         }
         let candidates = content.windows.filter { window in
@@ -224,7 +245,7 @@ private final class Recorder {
                 guard self.session === session, session.phase == .pausing else { return }
                 session.phase = .recording
                 statusChanged?(3)
-                showAlert("无法暂停录制", detail: error.localizedDescription)
+                showAlert("Could not pause recording", detail: error.localizedDescription)
             }
         case .paused:
             guard let delegate = session.delegate else { return }
@@ -236,7 +257,7 @@ private final class Recorder {
                 guard self.session === session, session.phase == .resuming else { return }
                 session.phase = .paused
                 statusChanged?(6)
-                showAlert("无法继续录制", detail: error.localizedDescription)
+                showAlert("Could not resume recording", detail: error.localizedDescription)
             }
         default:
             break
@@ -387,25 +408,41 @@ private final class Recorder {
             try? FileManager.default.removeItem(at: outputURL)
         }
         quitWhenSaved = false
+        discardHistoryOnQuit = false
         self.session = nil
         statusChanged?(0)
         if !CGPreflightScreenCaptureAccess() {
             showPermissionHelp()
         } else {
-            showAlert("录制失败", detail: error.localizedDescription)
+            showAlert("Recording failed", detail: error.localizedDescription)
         }
     }
+
+    func showHistory() { history.present() }
+    func importRecordings(_ urls: [URL]) { history.importFiles(urls) }
 
     func openRecordings() {
         do {
             try FileManager.default.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
             NSWorkspace.shared.open(recordingsDirectory)
         } catch {
-            showAlert("无法打开录制文件夹", detail: error.localizedDescription)
+            showAlert("Could not open the recordings folder", detail: error.localizedDescription)
         }
     }
 
     func canQuit() -> Bool {
+        if !discardHistoryOnQuit {
+            do { try RecordingLibrary.shared.flush() }
+            catch {
+                let alert = NSAlert()
+                alert.messageText = "Editing settings have not been saved"
+                alert.informativeText = error.localizedDescription
+                alert.addButton(withTitle: "Go Back")
+                alert.addButton(withTitle: "Quit Anyway")
+                guard alert.runModal() == .alertSecondButtonReturn else { return false }
+                discardHistoryOnQuit = true
+            }
+        }
         if session != nil {
             quitWhenSaved = true
             stop()
@@ -417,12 +454,12 @@ private final class Recorder {
 
     private func showPermissionHelp(microphone: Bool = false) {
         let alert = NSAlert()
-        alert.messageText = microphone ? "允许 Kap2 使用麦克风" : "允许 Kap2 录制屏幕"
+        alert.messageText = microphone ? "Allow Kap2 to use the microphone" : "Allow Kap2 to record your screen"
         alert.informativeText = microphone
-            ? "请在系统设置的「隐私与安全性 → 麦克风」中允许 Kap2，或关闭「麦克风」后重新开始录制。"
-            : "请在系统设置的「隐私与安全性」中允许 Kap2 录制屏幕，然后重启 Kap2。"
-        alert.addButton(withTitle: "打开系统设置")
-        alert.addButton(withTitle: "稍后")
+            ? "Allow Kap2 in System Settings > Privacy & Security > Microphone, or turn off Microphone and try again."
+            : "Allow Kap2 in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Kap2."
+        alert.addButton(withTitle: "Open System Settings")
+        alert.addButton(withTitle: "Later")
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn,
            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(microphone ? "Microphone" : "ScreenCapture")") {
@@ -500,9 +537,9 @@ private enum CaptureError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .windowUnavailable: "所选窗口已关闭、最小化或无法录制。"
-        case .displayUnavailable: "所选显示器已断开或无法录制。"
-        case .emptyOutput: "录制未生成可保存的视频。请重新录制。"
+        case .windowUnavailable: "The selected window is closed, minimized or unavailable."
+        case .displayUnavailable: "The selected display is disconnected or unavailable."
+        case .emptyOutput: "No video was saved. Please try recording again."
         }
     }
 }

@@ -106,3 +106,10 @@ p[role="alert"] {
   margin: 0;
   accent-color: #dfd2ff;
 }
+
+.drop-hint {
+  margin: 12px 0 0;
+  color: #a5a5b1;
+  font-size: 12px;
+  text-align: center;
+}

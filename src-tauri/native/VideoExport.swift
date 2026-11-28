@@ -157,11 +157,11 @@ enum VideoExport: String {
 
         var errorDescription: String? {
             switch self {
-            case .originalRecording: "请选择其他文件名，原始录制需要保留。"
-            case .unsupportedVideo: "无法编码这段 MP4。"
-            case .invalidCrop: "裁切范围超出视频画面。"
-            case .estimateTimedOut: "预估超时，请尝试较小尺寸或较低帧率。"
-            case .cannotWriteGIF: "无法生成 GIF。"
+            case .originalRecording: "Choose a different file name to preserve the original recording."
+            case .unsupportedVideo: "Could not encode this MP4."
+            case .invalidCrop: "The crop extends beyond the video frame."
+            case .estimateTimedOut: "Estimate timed out. Try a smaller size or lower frame rate."
+            case .cannotWriteGIF: "Could not create the GIF."
             }
         }
     }

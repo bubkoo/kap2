@@ -101,3 +101,21 @@ Keep this composition-only function outside the main actor. It owns its local mu
 Set pausing or resuming before removing or adding an SCRecordingOutput, and retain the new output before registering it. Roll back only while the same session remains in that transition. This keeps delegate processing consistent if callbacks arrive during a native call. A user reported an earlier pause opening the editor. Its system log showed a system-driven stream termination, but the app did not yet log its intent, so that failed attempt's full cause remains unproven.
 
 The instrumented signed build recorded action=pause-toggle followed by pausing, output-finished, and paused. Continue and a second pause retained the same session. Two stop requests from paused then produced exactly one 30.066667-second MP4, removed its parts, and opened the editor. Keep session transitions and FFI action names in the recording log so a system stop and an app pause can be distinguished without inferring intent from framework completion events alone.
+
+## [LRN-20261128-012] Guard editor resets while restoring per-video state
+
+- **Category**: best_practice
+- **Status**: applied
+- **Area**: macOS editing history
+
+Resetting the preview and timeline emits the same callbacks as user edits. Persist the previous source before switching, suspend persistence while loading and restoring the next source, and resume after all controls have been normalized. Gate asynchronous metadata completion by AVPlayerItem identity so an older load cannot restore its settings into a newly opened video. Flush pending debounced writes on switching, closing and quitting.
+
+The signed app restored different time, crop, format and GIF settings for a legacy recording and a Finder-imported MP4 after a full process restart. File bookmarks preserve location changes when macOS resolves them; deduplication must pair file resource identity with volume identity.
+
+## [LRN-20261128-013] Give a scrolling history list a top origin
+
+- **Category**: best_practice
+- **Status**: applied
+- **Area**: AppKit history layout
+
+An ordinary NSStackView document view uses a bottom origin. Populating it with newest-first history rows initially exposed the oldest end of the list. Use a flipped document view and explicitly scroll the clip view to zero after rebuilding. Keep thumbnail loads serial and cancel the previous load task during rebuilding, so repeated imports and history opens do not fan out decoding work.

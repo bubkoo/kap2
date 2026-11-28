@@ -68,8 +68,8 @@ enum RecordingJoin {
 
         var errorDescription: String? {
             switch self {
-            case .invalidSegment: "录制片段没有可保存的视频。"
-            case .cannotExport: "无法合并录制片段。"
+            case .invalidSegment: "A recording segment contains no usable video."
+            case .cannotExport: "Could not join the recording segments."
             }
         }
     }

@@ -7,6 +7,8 @@ fn main() {
         "native/Recorder.swift",
         "native/RecordingJoin.swift",
         "native/Editor.swift",
+        "native/RecordingLibrary.swift",
+        "native/LibraryWindow.swift",
         "native/CropPreview.swift",
         "native/VideoExport.swift",
     ];
