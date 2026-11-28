@@ -45,3 +45,5 @@ GIF stores each frame delay in centiseconds. Rounding 24 identical 1/12-second d
 During dual-audio capture the recording output reported start and the file grew, but no stop call reached ScreenCaptureKit. The recorder had gated stop on both the stream start completion and output-start callback. The writer's start signal is sufficient to permit stopping. Provide a user-confirmed escape hatch if framework finalization remains unresponsive.
 
 On this host, terminating the app process did not terminate its ScreenCaptureKit writer. `lsof` showed `replayd` retaining the temporary MP4 and file size continued increasing. Verify both the writer handle and file growth. App quit should request normal stop and wait for finalization before exiting.
+
+A system-driven stop can finalize the output before `SCStreamDelegate` reports `systemStoppedStream (-3821)`. Treat the latter as a confirmed stream stop. Sending a second stop from generic failure cleanup can yield `-3808` and leave a fully decodable recording unpublished. Wait for both terminal events in either order.

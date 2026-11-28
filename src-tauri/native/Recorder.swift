@@ -185,12 +185,20 @@ private final class Recorder {
         session.phase = .stopping
         statusChanged?(4)
         Task {
+            guard self.session === session, session.phase == .stopping, !session.captureStopped else { return }
             do {
                 try await stream.stopCapture()
                 guard self.session === session, session.phase == .stopping else { return }
                 session.captureStopped = true
                 await saveWhenReady(session)
             } catch {
+                guard self.session === session, !session.captureStopped else { return }
+                let failure = error as NSError
+                if session.outputFinished, failure.domain == SCStreamErrorDomain,
+                   failure.code == SCStreamError.Code.attemptToStopStreamState.rawValue {
+                    // A system stop can win the race. Its terminal delegate completes the save.
+                    return
+                }
                 await fail(session, error)
             }
         }
@@ -231,6 +239,20 @@ private final class Recorder {
         }
     }
 
+    func streamStopped(_ id: UUID, _ error: any Error) async {
+        guard let session, session.id == id, session.phase != .failed else { return }
+        session.captureStopped = true
+        let failure = error as NSError
+        if failure.domain == SCStreamErrorDomain,
+           [SCStreamError.Code.userStopped.rawValue, SCStreamError.Code.systemStoppedStream.rawValue].contains(failure.code) {
+            session.phase = .stopping
+            statusChanged?(4)
+            await saveWhenReady(session)
+        } else {
+            await fail(session, error)
+        }
+    }
+
     func captureFailed(_ id: UUID, _ error: any Error) async {
         guard let session, session.id == id else { return }
         await fail(session, error)
@@ -247,7 +269,7 @@ private final class Recorder {
                 // A failed stop is not evidence that the system writer released the file.
             }
         }
-        if session.stream == nil || session.captureStopped {
+        if !session.outputFinished && (session.stream == nil || session.captureStopped) {
             try? FileManager.default.removeItem(at: session.temporaryURL)
         }
         quitWhenSaved = false
@@ -345,7 +367,7 @@ private final class CaptureDelegate: NSObject, SCStreamDelegate, SCRecordingOutp
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {
-        reportFailure(error)
+        Task { @MainActor [id] in await Recorder.shared.streamStopped(id, error) }
     }
 
     private func reportFailure(_ error: any Error) {
