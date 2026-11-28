@@ -32,6 +32,7 @@ unsafe extern "C" {
     fn kap2_audio_preferences() -> i32;
     fn kap2_set_audio_preferences(sources: i32);
     fn kap2_choose_region();
+    fn kap2_register_recording_shortcut() -> bool;
     fn kap2_stop_recording();
     fn kap2_open_recordings();
     fn kap2_can_quit() -> bool;
@@ -85,7 +86,13 @@ pub fn run() {
         })
         .setup(|app| {
             app.set_activation_policy(ActivationPolicy::Accessory);
-            let select = MenuItem::with_id(app, "select", "框选并录制", true, None::<&str>)?;
+            // Register a native global hotkey before displaying its hint.
+            let select_label = if unsafe { kap2_register_recording_shortcut() } {
+                "准备录制  ⌥⇧R"
+            } else {
+                "准备录制"
+            };
+            let select = MenuItem::with_id(app, "select", select_label, true, None::<&str>)?;
             let stop = MenuItem::with_id(app, "stop", "停止录制 / 取消框选", true, None::<&str>)?;
             let files = MenuItem::with_id(app, "files", "打开录制文件夹", true, None::<&str>)?;
             let panel = MenuItem::with_id(app, "panel", "打开 Kap2", true, None::<&str>)?;

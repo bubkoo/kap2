@@ -3,6 +3,7 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     let sources = [
         "native/RegionPicker.swift",
+        "native/RecordingShortcut.swift",
         "native/Recorder.swift",
         "native/Editor.swift",
         "native/CropPreview.swift",

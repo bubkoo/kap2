@@ -92,7 +92,18 @@ private final class Recorder {
             }
         }
 
-        let picker = RegionPicker { [weak self] region in
+        let content: SCShareableContent
+        do {
+            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        } catch {
+            showAlert("无法列出录制目标", detail: error.localizedDescription)
+            return
+        }
+        let candidates = content.windows.filter { window in
+            window.windowLayer == 0 && window.frame.width >= 80 && window.frame.height >= 60 &&
+            window.owningApplication?.processID != ProcessInfo.processInfo.processIdentifier
+        }
+        let picker = RegionPicker(candidates: candidates) { [weak self] region in
             guard let self else { return }
             self.picker = nil
             if let region { self.start(region, audio: audio) } else { self.statusChanged?(0) }
@@ -124,16 +135,30 @@ private final class Recorder {
 
     private func startCapture(_ region: CaptureRegion, audio: AudioSources, session: Session) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else {
-            throw CaptureError.displayUnavailable
-        }
-        let ownApps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+        let filter: SCContentFilter
         let config = SCStreamConfiguration()
-        config.sourceRect = region.rect
+        let rect: CGRect?
+        switch region {
+        case let .display(id, selection):
+            guard let display = content.displays.first(where: { $0.displayID == id }) else {
+                throw CaptureError.displayUnavailable
+            }
+            let ownApps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+            rect = selection
+        case let .window(id):
+            guard let window = content.windows.first(where: { $0.windowID == id }) else {
+                throw CaptureError.windowUnavailable
+            }
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            config.ignoreShadowsSingleWindow = true
+            rect = nil
+        }
+        if let rect { config.sourceRect = rect }
+        let size = rect?.size ?? filter.contentRect.size
         let scale = CGFloat(filter.pointPixelScale)
-        config.width = max(2, Int((region.rect.width * scale).rounded(.down)) / 2 * 2)
-        config.height = max(2, Int((region.rect.height * scale).rounded(.down)) / 2 * 2)
+        config.width = max(2, Int((size.width * scale).rounded(.down)) / 2 * 2)
+        config.height = max(2, Int((size.height * scale).rounded(.down)) / 2 * 2)
         config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
         config.showsCursor = true
         config.capturesAudio = audio.contains(.system)
@@ -377,10 +402,12 @@ private final class CaptureDelegate: NSObject, SCStreamDelegate, SCRecordingOutp
 
 private enum CaptureError: LocalizedError {
     case displayUnavailable
+    case windowUnavailable
     case emptyOutput
 
     var errorDescription: String? {
         switch self {
+        case .windowUnavailable: "所选窗口已关闭、最小化或无法录制。"
         case .displayUnavailable: "所选显示器已断开或无法录制。"
         case .emptyOutput: "录制未生成可保存的视频。请重新录制。"
         }

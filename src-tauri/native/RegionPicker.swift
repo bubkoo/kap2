@@ -1,61 +1,240 @@
 import AppKit
+import ScreenCaptureKit
 
-struct CaptureRegion {
-    let displayID: CGDirectDisplayID
-    let rect: CGRect
+enum CaptureRegion {
+    case display(CGDirectDisplayID, CGRect?)
+    case window(CGWindowID)
 }
 
 @MainActor
-final class RegionPicker {
-    private var windows: [NSWindow] = []
+final class RegionPicker: NSObject {
+    private enum Mode: Int { case region, window, fullscreen }
+    private var windows: [(CGDirectDisplayID, NSWindow, SelectionView)] = []
+    private var overlays = [CGDirectDisplayID: SelectionView]()
+    private var activeDisplay: CGDirectDisplayID?
+    private let candidates: [SCWindow]
     private let complete: (CaptureRegion?) -> Void
+    private let modeControl = NSSegmentedControl(labels: ["区域", "窗口", "全屏"], trackingMode: .selectOne, target: nil, action: nil)
+    private let ratios = NSPopUpButton()
+    private let windowList = NSPopUpButton()
+    private let dimensions = NSTextField(labelWithString: "拖动设置选区")
+    private let record = NSButton()
+    private var toolbar: NSPanel?
+    private var keyMonitor: Any?
+    private var finished = false
 
-    init(complete: @escaping (CaptureRegion?) -> Void) {
+    init(candidates: [SCWindow], complete: @escaping (CaptureRegion?) -> Void) {
+        self.candidates = candidates
         self.complete = complete
+        super.init()
     }
 
     func show() {
         let mouse = NSEvent.mouseLocation
         for screen in NSScreen.screens {
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
-                continue
-            }
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { continue }
             let displayID = CGDirectDisplayID(number.uint32Value)
             let window = SelectionWindow(contentRect: screen.frame, styleMask: .borderless,
                                          backing: .buffered, defer: false, screen: screen)
             window.setFrame(screen.frame, display: false)
             window.isOpaque = false
             window.backgroundColor = .clear
-            window.title = "Kap2 框选录制区域"
+            window.title = "Kap2 录制选区"
             window.setAccessibilityLabel(window.title)
-            // Keep the menu bar available so it can also cancel selection.
-            window.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
+            window.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 2)
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.isReleasedWhenClosed = false
             let view = SelectionView(frame: CGRect(origin: .zero, size: screen.frame.size))
-            view.onSelection = { [weak self] rect in
-                self?.finish(rect.map { CaptureRegion(displayID: displayID, rect: $0) })
-            }
+            view.onSelection = { [weak self] in self?.selectDisplay(displayID) }
+            view.onCancel = { [weak self] in self?.finish(nil) }
             window.contentView = view
             view.setAccessibilityElement(true)
             view.setAccessibilityRole(.group)
-            view.setAccessibilityLabel("拖动选择录制区域，按 Esc 取消")
+            view.setAccessibilityLabel("拖动建立、移动或缩放录制区域，按 Esc 取消")
             window.initialFirstResponder = view
-            windows.append(window)
+            windows.append((displayID, window, view))
+            overlays[displayID] = view
             if screen.frame.contains(mouse) {
+                activeDisplay = displayID
                 window.makeKeyAndOrderFront(nil)
             } else {
                 window.orderFrontRegardless()
             }
         }
-        if windows.isEmpty { finish(nil) }
+        guard let target = windows.first(where: { $0.0 == activeDisplay }) ?? windows.first else {
+            finish(nil)
+            return
+        }
+        activeDisplay = target.0
+        makeToolbar(on: target.1.screen ?? NSScreen.main)
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 {
+                self?.finish(nil)
+                return nil
+            }
+            return event
+        }
+        refresh()
     }
 
+    private var mode: Mode { Mode(rawValue: modeControl.selectedSegment) ?? .region }
+
+    private var ratio: CGFloat? {
+        [nil, 16.0 / 9.0, 4.0 / 3.0, 1.0][max(0, ratios.indexOfSelectedItem)]
+    }
+
+    private func makeToolbar(on screen: NSScreen?) {
+        modeControl.selectedSegment = Mode.region.rawValue
+        modeControl.target = self
+        modeControl.action = #selector(changeMode)
+        ratios.addItems(withTitles: ["自由比例", "16:9", "4:3", "1:1"])
+        ratios.target = self
+        ratios.action = #selector(changeRatio)
+        windowList.target = self
+        windowList.action = #selector(changeWindow)
+        for window in candidates {
+            let app = window.owningApplication?.applicationName ?? "窗口"
+            let title = window.title.flatMap { $0.isEmpty ? nil : "\(app) · \($0)" } ?? app
+            let distinct = windowList.item(withTitle: title) == nil ? title : "\(title) · \(window.windowID)"
+            windowList.addItem(withTitle: distinct)
+        }
+        windowList.selectItem(at: candidates.isEmpty ? -1 : 0)
+        windowList.setAccessibilityLabel("选择录制窗口")
+        ratios.setAccessibilityLabel("选区比例")
+        dimensions.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        dimensions.textColor = .secondaryLabelColor
+        record.title = "录制"
+        record.bezelStyle = .rounded
+        record.contentTintColor = NSColor(calibratedRed: 1, green: 0.69, blue: 0.74, alpha: 1)
+        record.target = self
+        record.action = #selector(startRecording)
+        let cancel = NSButton(title: "取消", target: self, action: #selector(cancelRecording))
+        let controls = NSStackView(views: [modeControl, ratios, windowList, dimensions, cancel, record])
+        controls.alignment = .centerY
+        controls.spacing = 10
+        controls.translatesAutoresizingMaskIntoConstraints = false
+
+        let panel = SelectionPanel(contentRect: CGRect(x: 0, y: 0, width: 580, height: 58),
+                                   styleMask: [.borderless], backing: .buffered, defer: false)
+        panel.title = "Kap2 录前工具条"
+        panel.setAccessibilityLabel(panel.title)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.isMovableByWindowBackground = true
+        let bubble = NSView()
+        bubble.wantsLayer = true
+        bubble.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 0.98).cgColor
+        bubble.layer?.cornerRadius = 24
+        bubble.layer?.borderWidth = 1
+        bubble.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+        bubble.addSubview(controls)
+        panel.contentView = bubble
+        NSLayoutConstraint.activate([
+            controls.centerXAnchor.constraint(equalTo: bubble.centerXAnchor),
+            controls.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
+            controls.leadingAnchor.constraint(greaterThanOrEqualTo: bubble.leadingAnchor, constant: 14),
+            controls.trailingAnchor.constraint(lessThanOrEqualTo: bubble.trailingAnchor, constant: -14),
+            windowList.widthAnchor.constraint(lessThanOrEqualToConstant: 192)
+        ])
+        if let screen {
+            panel.setFrameOrigin(CGPoint(x: screen.visibleFrame.midX - panel.frame.width / 2,
+                                         y: screen.visibleFrame.minY + 35))
+        }
+        toolbar = panel
+        panel.orderFrontRegardless()
+    }
+
+    private func selectDisplay(_ id: CGDirectDisplayID) {
+        guard mode != .window else { return }
+        activeDisplay = id
+        refresh()
+    }
+
+    @objc private func changeMode() { refresh() }
+
+    @objc private func changeRatio() {
+        if let activeDisplay { overlays[activeDisplay]?.applyRatio(ratio) }
+        refresh()
+    }
+
+    @objc private func changeWindow() { refresh() }
+
+    private var selectedWindow: SCWindow? {
+        let index = windowList.indexOfSelectedItem
+        return candidates.indices.contains(index) ? candidates[index] : nil
+    }
+
+    private func refresh() {
+        ratios.isHidden = mode != .region
+        windowList.isHidden = mode != .window
+        for (id, _, view) in windows {
+            view.ratio = ratio
+            view.allowsRegionEditing = mode == .region
+            switch mode {
+            case .region: view.highlight = id == activeDisplay ? nil : .zero
+            case .fullscreen: view.highlight = id == activeDisplay ? view.bounds : .zero
+            case .window:
+                let display = CGDisplayBounds(id)
+                if let frame = selectedWindow?.frame {
+                    let intersection = frame.intersection(display)
+                    view.highlight = intersection.isNull ? .zero : intersection.offsetBy(dx: -display.minX, dy: -display.minY)
+                } else {
+                    view.highlight = .zero
+                }
+            }
+            view.needsDisplay = true
+        }
+
+        let view = activeDisplay.flatMap { overlays[$0] }
+        let selected = mode == .region ? view?.selection.size : view?.bounds.size
+        if mode == .window {
+            record.isEnabled = selectedWindow != nil
+            dimensions.stringValue = selectedWindow == nil ? "没有可录窗口" : "录制所选窗口"
+        } else if let selected, selected.width >= 4, selected.height >= 4 {
+            let scale = view?.window?.backingScaleFactor ?? 1
+            dimensions.stringValue = "\(Int(selected.width * scale) / 2 * 2) × \(Int(selected.height * scale) / 2 * 2) px"
+            record.isEnabled = true
+        } else {
+            dimensions.stringValue = "拖动设置选区"
+            record.isEnabled = false
+        }
+    }
+
+    @objc private func startRecording() {
+        switch mode {
+        case .region:
+            guard let id = activeDisplay, let view = overlays[id],
+                  view.selection.width >= 4, view.selection.height >= 4 else { return }
+            finish(.display(id, view.selection))
+        case .window:
+            if let selectedWindow { finish(.window(selectedWindow.windowID)) }
+        case .fullscreen:
+            if let activeDisplay { finish(.display(activeDisplay, nil)) }
+        }
+    }
+
+    @objc private func cancelRecording() { finish(nil) }
+
     func finish(_ selection: CaptureRegion?) {
-        for window in windows { window.close() }
+        guard !finished else { return }
+        finished = true
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        toolbar?.close()
+        toolbar = nil
+        for (_, window, _) in windows { window.close() }
         windows.removeAll()
+        overlays.removeAll()
         complete(selection)
     }
+}
+
+private final class SelectionPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
 }
 
 private final class SelectionWindow: NSWindow {
@@ -63,9 +242,22 @@ private final class SelectionWindow: NSWindow {
 }
 
 private final class SelectionView: NSView {
-    var onSelection: ((CGRect?) -> Void)?
-    private var origin: CGPoint?
-    private var selection = CGRect.zero
+    var onSelection: (() -> Void)?
+    var onCancel: (() -> Void)?
+    var ratio: CGFloat?
+    var allowsRegionEditing = true
+    var highlight: CGRect?
+    private(set) var selection = CGRect.zero
+    private var drag: Drag?
+    private struct Drag {
+        let anchor: CGPoint
+        let original: CGRect
+        let resize: Bool
+    }
+    private var corners: [CGPoint] {
+        [CGPoint(x: selection.minX, y: selection.minY), CGPoint(x: selection.maxX, y: selection.minY),
+         CGPoint(x: selection.minX, y: selection.maxY), CGPoint(x: selection.maxX, y: selection.maxY)]
+    }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -76,44 +268,76 @@ private final class SelectionView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        origin = convert(event.locationInWindow, from: nil)
-        selection = .zero
         window?.makeFirstResponder(self)
-        needsDisplay = true
+        onSelection?()
+        guard allowsRegionEditing else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if !selection.isEmpty,
+           let corner = corners.firstIndex(where: { abs($0.x - point.x) < 10 && abs($0.y - point.y) < 10 }) {
+            drag = Drag(anchor: corners[3 - corner], original: selection, resize: true)
+        } else if selection.contains(point) {
+            drag = Drag(anchor: point, original: selection, resize: false)
+        } else {
+            drag = Drag(anchor: point, original: .zero, resize: true)
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let origin else { return }
+        guard let drag else { return }
         let point = convert(event.locationInWindow, from: nil)
-        selection = CGRect(x: min(origin.x, point.x), y: min(origin.y, point.y),
-                           width: abs(point.x - origin.x), height: abs(point.y - origin.y))
-            .intersection(bounds)
+        if drag.resize {
+            let end = CGPoint(x: min(max(0, point.x), bounds.maxX), y: min(max(0, point.y), bounds.maxY))
+            let dx = end.x - drag.anchor.x
+            let dy = end.y - drag.anchor.y
+            var width = abs(dx)
+            var height = abs(dy)
+            if let ratio {
+                width = min(width, height * ratio)
+                height = width / ratio
+            }
+            selection = CGRect(x: drag.anchor.x - (dx < 0 ? width : 0), y: drag.anchor.y - (dy < 0 ? height : 0),
+                               width: width, height: height)
+        } else {
+            selection.origin.x = min(max(0, drag.original.minX + point.x - drag.anchor.x), bounds.width - selection.width)
+            selection.origin.y = min(max(0, drag.original.minY + point.y - drag.anchor.y), bounds.height - selection.height)
+        }
+        onSelection?()
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
-        mouseDragged(with: event)
-        origin = nil
-        if selection.width >= 4 && selection.height >= 4 {
-            onSelection?(selection)
+        guard let drag else { return }
+        if !drag.original.isEmpty || drag.resize {
+            mouseDragged(with: event)
         }
+        if selection.width < 4 || selection.height < 4 { selection = drag.original }
+        self.drag = nil
+        onSelection?()
+        needsDisplay = true
     }
 
-    override func cancelOperation(_ sender: Any?) {
-        onSelection?(nil)
+    func applyRatio(_ ratio: CGFloat?) {
+        guard let ratio, !selection.isEmpty else { return }
+        let width = min(selection.width, selection.height * ratio)
+        selection.size = CGSize(width: width, height: width / ratio)
     }
+
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
 
     override func draw(_ dirtyRect: NSRect) {
+        let shown = highlight ?? selection
         let shading = NSBezierPath(rect: bounds)
-        if !selection.isEmpty { shading.appendRect(selection) }
+        if !shown.isEmpty { shading.appendRect(shown) }
         shading.windingRule = .evenOdd
         NSColor(calibratedWhite: 0.035, alpha: 0.55).setFill()
         shading.fill()
 
-        if selection.isEmpty {
-            drawPill("拖动选择录制区域    ·    Esc 取消", centerX: bounds.midX, top: 44)
+        if shown.isEmpty {
+            if allowsRegionEditing && highlight == nil {
+                drawPill("拖动选区，再点录制    ·    Esc 取消", centerX: bounds.midX, top: 44)
+            }
         } else {
-            let outline = selection.insetBy(dx: 0.5, dy: 0.5)
+            let outline = shown.insetBy(dx: 0.5, dy: 0.5)
             guard outline.width > 0, outline.height > 0 else { return }
             let radius = min(8, outline.width / 2, outline.height / 2)
             let border = NSBezierPath(roundedRect: outline, xRadius: radius, yRadius: radius)
@@ -121,11 +345,12 @@ private final class SelectionView: NSView {
             border.lineWidth = 1
             border.stroke()
 
-            let scale = window?.backingScaleFactor ?? 1
-            let width = Int((selection.width * scale).rounded(.down)) / 2 * 2
-            let height = Int((selection.height * scale).rounded(.down)) / 2 * 2
-            let top = selection.maxY + 42 <= bounds.maxY ? selection.maxY + 8 : selection.minY - 42
-            drawPill("\(width) × \(height) px", centerX: selection.midX, top: max(8, top))
+            if allowsRegionEditing {
+                NSColor(calibratedRed: 0.87, green: 0.81, blue: 1, alpha: 1).setFill()
+                for point in corners {
+                    NSBezierPath(ovalIn: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8)).fill()
+                }
+            }
         }
     }
 
