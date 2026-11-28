@@ -63,3 +63,11 @@ Scaling the entire sampled file by frame count overestimated one static clip by 
 - **Area**: macOS editor
 
 Map pointer positions through the aspect-fit video rectangle to oriented source pixels. Reuse that rectangle for both AVVideoComposition consumers, and apply GIF scaling after the cropped render. Verified both exported formats against samples from the expected source offset, including a window resize with letterboxing.
+
+## [LRN-20261128-008] Keep timeline hover independent of playback
+
+- **Category**: best_practice
+- **Status**: applied
+- **Area**: macOS editor
+
+Generate hover thumbnails with a separate AVAssetImageGenerator so previewing does not seek the AVPlayer. Cancel superseded frame requests on pointer movement or exit, and let pointer events pass through the thumbnail so it cannot obscure a crop handle. In the signed Kap2 build, the thumbnail showed 2.44 seconds while the playhead stayed at 0.58 seconds.
