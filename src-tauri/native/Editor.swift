@@ -1,9 +1,13 @@
 import AppKit
-import AVKit
+import AVFoundation
 
 @MainActor
 final class Editor: NSWindowController {
     private let player = AVPlayer()
+    private let preview = CropPreview(frame: .zero)
+    private let cropStatus = NSTextField(labelWithString: "全画面")
+    private var videoSize = CGSize.zero
+    private var crop: CGRect?
     private let playhead = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let start = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let end = NSSlider(value: 1, minValue: 0, maxValue: 1, target: nil, action: nil)
@@ -34,20 +38,27 @@ final class Editor: NSWindowController {
         )
         super.init(window: window)
         window.title = "Kap2 · 编辑录制"
-        window.minSize = NSSize(width: 480, height: 480)
+        window.minSize = NSSize(width: 480, height: 520)
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(calibratedWhite: 0.09, alpha: 1)
         window.isReleasedWhenClosed = false
         window.center()
 
-        let preview = AVPlayerView()
-        preview.player = player
-        preview.controlsStyle = .none
-        preview.videoGravity = .resizeAspect
-        preview.wantsLayer = true
-        preview.layer?.backgroundColor = NSColor.black.cgColor
-        preview.layer?.cornerRadius = 20
-        preview.layer?.masksToBounds = true
+        preview.playerLayer.player = player
+        preview.onChange = { [weak self] crop in
+            guard let self else { return }
+            self.crop = crop
+            let size = crop?.size ?? videoSize
+            cropStatus.stringValue = size.width > 0
+                ? "画面裁切  \(Int(size.width)) × \(Int(size.height)) px"
+                : "画面裁切"
+            scheduleGIFEstimate()
+        }
+        let cropControls = NSStackView(views: [
+            cropStatus,
+            NSButton(title: "恢复全画面", target: self, action: #selector(resetCrop))
+        ])
+        cropControls.spacing = 10
 
         let playback = NSButton(title: "播放选区 / 暂停", target: self, action: #selector(togglePlayback))
         exportMP4.title = "导出 MP4"
@@ -84,6 +95,7 @@ final class Editor: NSWindowController {
             row("播放位置", playhead, position),
             row("起点", start, inTime),
             row("终点", end, outTime),
+            cropControls,
             gifOptions,
             gifEstimate,
             exportActions,
@@ -147,13 +159,15 @@ final class Editor: NSWindowController {
     func showRecording(_ url: URL) {
         estimateTask?.cancel()
         gifEstimate.stringValue = "正在加载…"
+        videoSize = .zero
+        duration = 0
+        preview.setVideoSize(.zero)
         source = url
         if exportTask == nil { exportStatus.stringValue = "" }
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         player.pause()
         player.replaceCurrentItem(with: item)
-        duration = 0
         refreshExportActions()
         for slider in [playhead, start, end] {
             slider.isEnabled = false
@@ -169,11 +183,18 @@ final class Editor: NSWindowController {
         Task {
             do {
                 let length = try await asset.load(.duration).seconds
+                guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+                    outTime.stringValue = "无法加载视频画面"
+                    return
+                }
+                let geometry = try await VideoGeometry.load(track)
                 guard player.currentItem === item else { return }
                 guard length.isFinite, length > 0 else {
                     outTime.stringValue = "视频时长无效"
                     return
                 }
+                videoSize = geometry.size
+                preview.setVideoSize(videoSize)
                 duration = length
                 for slider in [playhead, start, end] {
                     slider.maxValue = length
@@ -191,6 +212,8 @@ final class Editor: NSWindowController {
         }
     }
 
+    @objc private func resetCrop() { preview.resetCrop() }
+
     private var gifSettings: GIFSettings {
         GIFSettings(longestSide: gifSizes[gifSize.indexOfSelectedItem],
                     fps: gifFrameRates[gifFPS.indexOfSelectedItem])
@@ -205,6 +228,7 @@ final class Editor: NSWindowController {
         previous?.cancel()
         guard let source, duration > 0, window?.isVisible == true else { return }
         let range = CMTimeRange(start: time(start.doubleValue), end: time(end.doubleValue))
+        let crop = crop
         let settings = gifSettings
         gifEstimate.stringValue = "正在预估 GIF…"
         let debounceUntil = ContinuousClock.now.advanced(by: .milliseconds(240))
@@ -214,7 +238,7 @@ final class Editor: NSWindowController {
                 try Task.checkCancellation()
                 try await Task.sleep(until: debounceUntil, clock: .continuous)
                 try Task.checkCancellation()
-                let bytes = try await VideoExport.estimateGIF(source: source, range: range, settings: settings)
+                let bytes = try await VideoExport.estimateGIF(source: source, range: range, settings: settings, crop: crop)
                 try Task.checkCancellation()
                 let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
                 self?.gifEstimate.stringValue = "GIF 约 \(formatted)"
@@ -246,6 +270,7 @@ final class Editor: NSWindowController {
     private func save(_ format: VideoExport) {
         guard let source, let window, duration > 0, exportTask == nil, !selectingDestination else { return }
         let range = CMTimeRange(start: time(start.doubleValue), end: time(end.doubleValue))
+        let crop = crop
         let settings = gifSettings
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.contentType]
@@ -257,13 +282,13 @@ final class Editor: NSWindowController {
             guard let self else { return }
             self.selectingDestination = false
             if response == .OK, let destination = panel.url {
-                self.export(format, source: source, destination: destination, range: range, settings: settings)
+                self.export(format, source: source, destination: destination, range: range, settings: settings, crop: crop)
             }
             self.refreshExportActions()
         }
     }
 
-    private func export(_ format: VideoExport, source: URL, destination: URL, range: CMTimeRange, settings: GIFSettings) {
+    private func export(_ format: VideoExport, source: URL, destination: URL, range: CMTimeRange, settings: GIFSettings, crop: CGRect?) {
         exportStatus.stringValue = "正在导出 \(format.rawValue.uppercased())…"
         exportTask = Task {
             defer {
@@ -271,7 +296,7 @@ final class Editor: NSWindowController {
                 refreshExportActions()
             }
             do {
-                try await format.write(source: source, destination: destination, range: range, gifSettings: settings)
+                try await format.write(source: source, destination: destination, range: range, gifSettings: settings, crop: crop)
                 exportStatus.stringValue = "已导出 \(destination.lastPathComponent)"
             } catch {
                 exportStatus.stringValue = Task.isCancelled ? "已取消导出" : "导出失败：\(error.localizedDescription)"

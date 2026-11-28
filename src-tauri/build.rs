@@ -5,6 +5,7 @@ fn main() {
         "native/RegionPicker.swift",
         "native/Recorder.swift",
         "native/Editor.swift",
+        "native/CropPreview.swift",
         "native/VideoExport.swift",
     ];
     for source in sources {
