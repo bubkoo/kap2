@@ -7,8 +7,7 @@ fn main() {
         "native/WindowTitle.swift",
         "native/ExternalTool.swift",
         "native/KapPlugins.swift",
-        "native/KapPluginsWindow.swift",
-        "native/KapPluginConfigSheet.swift",
+        "native/KapPluginPreferences.swift",
         "native/CaptureTarget.swift",
         "native/AreaGeometry.swift",
         "native/RegionPicker.swift",
@@ -28,7 +27,7 @@ fn main() {
         "native/RecordingRecovery.swift",
         "native/RecoveryWindow.swift",
         "native/LibraryWindow.swift",
-        "native/CropPreview.swift",
+        "native/VideoPreview.swift",
         "native/VideoExport.swift",
     ];
     for source in sources {

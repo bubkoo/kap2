@@ -7,7 +7,7 @@ A macOS menu bar screen recorder built with Tauri 2 and Swift ScreenCaptureKit. 
 1. Click the Kap2 menu bar icon or press `⌥⇧R` to open the recording toolbar. Grant screen recording access when prompted.
 2. Area mode restores the most recent available recording area or starts with a centered selection. Drag inside the area to move it, or drag any of its eight handles to resize it, including across the opposite edge. The crop button opens size and position fields, recent areas, and aspect ratio presets. **Guides** offers **3 × 3 Grid**, **Crosshair**, and **None**. Hold Shift to constrain proportions or Option to resize from the center. Use the window button to choose a window from its preview or the full screen button to select a display. Kap2 brings the selected window forward. If the toolbar shows **Bring Window Forward**, use it to grant Accessibility access and retry.
 3. Click the red **Record** button or press Return to start. Press Esc to cancel the selection.
-4. Click the menu bar icon to stop, or Option-click it to pause. When paused, click it to resume. The right-click menu shows elapsed recording time and controls for pausing, resuming and stopping. The global shortcut stops an active or paused recording.
+4. During recording the Kap2 menu bar icon has a pulsing red center, or a steady dot when Reduce Motion is on. Click it to stop or Option-click to pause. When paused, click it to resume. The right-click menu shows elapsed time and recording controls. The global shortcut stops an active or paused recording. macOS also displays a system stop control during screen recording.
 5. The icon shows a saving state. The recording is saved in `~/Movies/Kap2` and opens in the editor.
 
 Choose **Camera Only…** from the recording menu to record a camera. Select a camera and a microphone, or choose **None** for the microphone. The same menu bar controls pause, resume and stop the recording.
@@ -16,11 +16,11 @@ Choose **USB Device…** to record an iPhone or iPad screen. Connect and unlock 
 
 Open **Preferences…** from the right-click menu or the toolbar’s **More Options** button. Set cursor visibility, click highlights and the 30 or 60 FPS screen capture rate in **Recording**. Enable **System Audio** and **Microphone** independently, or choose a microphone from the menu or Preferences. The default input is used if the preferred device is disconnected. If microphone access is denied, open System Settings or choose **Continue Without Microphone**.
 
-**General** includes appearance, the global recording shortcut and **Start Automatically**. The shortcut can be disabled or replaced. **Allow Analytics** is off initially and writes anonymous operation names to the local system log when enabled.
+**General** includes appearance, the global recording shortcut and **Start Automatically**. The shortcut can be disabled or replaced.
 
 ## Edit and export
 
-Playback loops over the selected time range while the editor is in focus. Press Space to play or pause, hover the timeline to preview a frame, and use the two handles to trim time. Drag the preview's crop handles to select the picture area. Use the speaker control to mute preview and export audio.
+Playback loops over the selected time range while the editor is in focus. Press Space to play or pause, hover the timeline to preview a frame, and use the two handles to trim time. The editor previews and exports the whole frame at the selected output size. Use the speaker control to mute preview and export audio.
 
 Set the output size using either linked pixel field or a percentage preset, then set the frame rate. Choose MP4 (H.264, H.265 or AV1), WebM, GIF or APNG. GIF shows an estimated file size, and **Loop** controls playback repetition for GIF and APNG. Choose **Save to Disk**, **Copy to Clipboard**, **Open With…**, or an installed share plugin, then click **Convert**. The result offers actions to copy, open and reveal the file. **Back to Editing** or Esc returns to the original recording with the same settings. Press Esc during an export to cancel it.
 
@@ -28,7 +28,7 @@ Use the **Export** preferences to set the default save folder, animation looping
 
 AV1, WebM and APNG use FFmpeg with SVT-AV1, VP9 and APNG encoders. Kap2 checks the bundled tools directory, PATH and the usual Homebrew locations.
 
-Open **Recording History** from Preferences or the menu bar to browse thumbnails, durations and dates. Click **Edit** to reopen a recording. Time trim, picture crop, export format and GIF settings are saved separately for each video and restored after restarting Kap2. Existing MP4 recordings in `~/Movies/Kap2` are discovered automatically.
+Open **Recording History** from Preferences or the menu bar to browse thumbnails, durations and dates. Click **Edit** to reopen a recording. Time trim, export format and GIF settings are saved separately for each video and restored after restarting Kap2. Existing MP4 recordings in `~/Movies/Kap2` are discovered automatically.
 
 Choose **Open Video…** from the menu bar or drop an MP4 from Finder onto the menu bar icon, Preferences, history window or editor to add it to history and open it. Imported videos stay in their original location; keep the source files available. Kap2 stores file bookmarks to follow moves when macOS can resolve them, and reports unavailable or unreadable files without discarding saved edits.
 
@@ -36,7 +36,7 @@ History and editing settings are stored in `~/Library/Application Support/Kap2/h
 
 ## Plugins
 
-Open **Plugins…** from the menu bar, Preferences or the editor’s **+** menu. **Discover** lists Kap plugins from npm, and **Installed** shows the packages on this Mac. Each row shows its version and description, with a switch for installation and a configuration button when settings are available. The configuration sheet uses each plugin’s schema and offers a JSON editor for advanced settings. You can also import a prepared package folder or install by package name.
+Open **Preferences → Plugins** directly, or choose **Manage Plugins…** from the menu bar or the editor’s **+** menu. **Discover** lists Kap plugins from npm, and **Installed** shows the packages on this Mac. Each row shows its version and description, with a switch for installation and a configuration button when settings are available. Plugin settings open within the tab and use each plugin’s schema, with a JSON editor for advanced settings. You can also import a prepared package folder or install by package name.
 
 Plugins run with Node.js 20 or newer, and registry installation also requires npm. The editor exposes edit services through **+** and share services through the destination picker. Toggle installed recording services from the plugin row or **More Options**.
 

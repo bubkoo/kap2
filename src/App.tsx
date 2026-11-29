@@ -1,11 +1,12 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ShortcutInput, { type RecordingShortcut } from "./ShortcutInput";
+import PluginPreferences, { type PluginNavigation } from "./PluginPreferences";
 import "./App.css";
 
 type Appearance = "system" | "light" | "dark";
-type Section = "recording" | "export" | "general";
+type Section = "general" | "recording" | "export" | "plugins";
 
 type AppOptions = {
   showCursor: boolean;
@@ -15,7 +16,6 @@ type AppOptions = {
   microphones: { id: string; title: string }[];
   loopExports: boolean;
   lossyGIF: boolean;
-  allowAnalytics: boolean;
   shortcutsEnabled: boolean;
   shortcut: RecordingShortcut;
   shortcutIssue?: string;
@@ -31,9 +31,10 @@ const appearances = [
 ] as const;
 
 const sections = [
+  { value: "general", label: "General" },
   { value: "recording", label: "Recording" },
   { value: "export", label: "Export" },
-  { value: "general", label: "General" },
+  { value: "plugins", label: "Plugins" },
 ] as const;
 
 function usePreference<T>(command: string, event: string, onError: (message: string) => void) {
@@ -81,7 +82,8 @@ function Toggle({ title, description, enabled, disabled, onChange }: {
 }
 
 export default function App() {
-  const [section, setSection] = useState<Section>("recording");
+  const [section, setSection] = useState<Section>("general");
+  const [pluginNavigation, setPluginNavigation] = useState<PluginNavigation>();
   const [error, setError] = useState("");
   const [options, setOptions] = useState<AppOptions>();
   const appearance = usePreference<Appearance>("appearance_preference", "appearance-changed", setError);
@@ -107,6 +109,27 @@ export default function App() {
     document.documentElement.dataset.appearance = appearance ?? "system";
   }, [appearance]);
 
+  useEffect(() => {
+    let mounted = true;
+    const openPlugins = async () => {
+      try {
+        const request = await invoke<PluginNavigation | null>("take_plugin_navigation");
+        if (mounted && request) {
+          setSection("plugins");
+          setError("");
+          setPluginNavigation(request);
+        }
+      } catch { if (mounted) setError("Could not open plugin preferences."); }
+    };
+    const subscription = listen("open-plugin-preferences", () => { if (mounted) void openPlugins(); });
+    subscription.then(() => { if (mounted) void openPlugins(); })
+      .catch(() => { if (mounted) void openPlugins(); });
+    return () => {
+      mounted = false;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, []);
+
   async function perform(command: string, args?: Record<string, unknown>) {
     setError("");
     try { await invoke(command, args); }
@@ -120,8 +143,29 @@ export default function App() {
     void perform("update_app_option", { payload: { field, [key]: value } });
   }
 
-  function action(action: "chooseFolder" | "revealFolder" | "loginItems" | "plugins" | "exports") {
+  function action(action: "chooseFolder" | "revealFolder" | "loginItems" | "exports") {
     void perform("app_options_action", { action });
+  }
+
+  function selectSection(next: Section) {
+    setSection(next);
+    setError("");
+  }
+
+  function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const length = sections.length;
+    let next: number;
+    switch (event.key) {
+      case "ArrowLeft": next = (index + length - 1) % length; break;
+      case "ArrowRight": next = (index + 1) % length; break;
+      case "Home": next = 0; break;
+      case "End": next = length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    const value = sections[next].value;
+    selectSection(value);
+    document.getElementById(`preferences-tab-${value}`)?.focus();
   }
 
   const microphone = Boolean((sources ?? 0) & 2);
@@ -130,17 +174,17 @@ export default function App() {
 
   return (
     <main>
-      <div className="settings-navigation">
-        <div className="segments" role="group" aria-label="Preference sections">
-          {sections.map(({ value, label }) => (
-            <button className="segment" key={value} aria-pressed={section === value}
-              onClick={() => { setSection(value); setError(""); }}>{label}</button>
-          ))}
-        </div>
-        <button onClick={() => action("plugins")}>Plugins…</button>
+      <div className="segments settings-navigation" role="tablist" aria-label="Preference sections">
+        {sections.map(({ value, label }, index) => (
+          <button className="segment" key={value} id={`preferences-tab-${value}`} role="tab"
+            aria-selected={section === value} aria-controls={`preferences-panel-${value}`} tabIndex={section === value ? 0 : -1}
+            onClick={() => selectSection(value)} onKeyDown={(event) => moveTab(event, index)}>{label}</button>
+        ))}
       </div>
-      {error && <p role="alert">{error}</p>}
-      {section === "recording" && <>
+      <div className="settings-content">
+      {error && <p className="preferences-error" role="alert">{error}</p>}
+      <section className="settings-section" role="tabpanel" id="preferences-panel-recording"
+        aria-labelledby="preferences-tab-recording" hidden={section !== "recording"}>
         <Group title="Screen Capture">
           <Toggle title="Show Cursor" enabled={options?.showCursor ?? true} disabled={!options}
             onChange={(enabled) => option("showCursor", enabled)} />
@@ -177,8 +221,9 @@ export default function App() {
           <button onClick={() => void perform("show_history")}>Recording History</button>
           <button onClick={() => void perform("show_recovery")}>Recovery</button>
         </div>
-      </>}
-      {section === "export" && <>
+      </section>
+      <section className="settings-section" role="tabpanel" id="preferences-panel-export"
+        aria-labelledby="preferences-tab-export" hidden={section !== "export"}>
         <Group title="Export Defaults">
           <Toggle title="Loop Exports" description="Repeat GIF and APNG animations by default."
             enabled={options?.loopExports ?? true} disabled={!options}
@@ -195,8 +240,9 @@ export default function App() {
           </div>
         </Group>
         <button className="history-button" onClick={() => action("exports")}>Export History</button>
-      </>}
-      {section === "general" && <>
+      </section>
+      <section className="settings-section" role="tabpanel" id="preferences-panel-general"
+        aria-labelledby="preferences-tab-general" hidden={section !== "general"}>
         <Group title="Appearance">
           <div className="segments appearance-options">
             {appearances.map(({ value, label }) => (
@@ -218,7 +264,7 @@ export default function App() {
           </div>}
           {options?.shortcutIssue && <p className="option-note">{options.shortcutIssue}</p>}
         </Group>
-        <Group title="Startup and Privacy">
+        <Group title="Startup">
           <Toggle title="Start Automatically" description="Open Kap2 when you log in."
             enabled={options?.loginStatus === "enabled" || options?.loginStatus === "requiresApproval"}
             disabled={!options || options.loginStatus === "unavailable"}
@@ -228,11 +274,10 @@ export default function App() {
             <button onClick={() => action("loginItems")}>Open System Settings</button>
           </div>}
           {options?.loginStatus === "unavailable" && <p className="option-note">Login Items is unavailable for this build.</p>}
-          <Toggle title="Allow Analytics" description="Write anonymous usage events to this Mac’s system log."
-            enabled={options?.allowAnalytics ?? false} disabled={!options}
-            onChange={(enabled) => option("allowAnalytics", enabled)} />
         </Group>
-      </>}
+      </section>
+      <PluginPreferences active={section === "plugins"} navigation={pluginNavigation} />
+      </div>
     </main>
   );
 }

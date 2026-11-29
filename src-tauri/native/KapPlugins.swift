@@ -65,11 +65,6 @@ struct KapPluginConfiguration {
 
     let groups: [Group]
     let values: [String: Any]
-
-    static func json(_ values: [String: Any]) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: values, options: [.prettyPrinted, .sortedKeys])
-        return String(decoding: data, as: UTF8.self)
-    }
 }
 
 struct KapPluginPackage: Codable, Identifiable {

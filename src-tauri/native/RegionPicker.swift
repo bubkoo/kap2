@@ -557,9 +557,7 @@ private final class AreaControls: NSStackView {
 
     private func row(_ label: String, _ a: NSTextField, _ separator: String, _ b: NSTextField) -> NSStackView {
         let name = NSTextField(labelWithString: label)
-        let unit = NSTextField(labelWithString: "px")
-        unit.textColor = .secondaryLabelColor
-        let row = NSStackView(views: [name, a, NSTextField(labelWithString: separator), b, unit])
+        let row = NSStackView(views: [name, a, NSTextField(labelWithString: separator), b])
         row.alignment = .centerY
         row.spacing = 7
         name.widthAnchor.constraint(equalToConstant: 52).isActive = true
@@ -585,7 +583,7 @@ private final class AreaControls: NSStackView {
 private func pixelDimensions(_ rect: CGRect, scale: CGFloat) -> String {
     let width = Int(rect.width * scale) / 2 * 2
     let height = Int(rect.height * scale) / 2 * 2
-    return "\(width) × \(height) px"
+    return "\(width) × \(height)"
 }
 
 private final class SelectionView: NSView {

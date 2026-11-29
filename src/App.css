@@ -18,17 +18,25 @@
 body { margin: 0; }
 
 main {
+  box-sizing: border-box;
+  height: 100vh;
   padding: 20px;
   display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 16px;
 }
 
-.settings-navigation {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
+.settings-content {
+  min-width: 0;
+  overflow: auto;
+  padding: 2px 3px 4px;
+  margin-inline: -3px;
 }
+
+.settings-section { display: grid; gap: 16px; align-content: start; }
+.settings-section.plugins-panel { display: flex; }
+.settings-section[hidden] { display: none; }
+.settings-content .preferences-error { margin-bottom: 12px; }
 
 .settings-card {
   min-inline-size: 0;
@@ -53,6 +61,8 @@ legend {
   background: var(--track);
 }
 
+.segments.settings-navigation { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+
 .segment,
 .appearance-options span {
   min-height: 29px;
@@ -66,6 +76,7 @@ legend {
   width: 165px;
 }
 .segment[aria-pressed="true"],
+.segment[aria-selected="true"],
 .appearance-options input:checked + span {
   border-color: var(--outline);
   background: var(--surface);

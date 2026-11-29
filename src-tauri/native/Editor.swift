@@ -9,10 +9,8 @@ final class Editor: NSWindowController {
     private var entryID: UUID?
     private var restoring = false
     private let player = AVPlayer()
-    private let preview = CropPreview(frame: .zero)
-    private let cropStatus = NSTextField(labelWithString: "Full Frame")
+    private let preview = VideoPreview(frame: .zero)
     private var videoSize = CGSize.zero
-    private var crop: CGRect?
     private let timeline = EditorTimeline(frame: .zero)
     private let playback = NSButton()
     private let mute = NSButton()
@@ -71,7 +69,6 @@ final class Editor: NSWindowController {
         let fps: Int
         let loops: Bool
         let lossyGIF: Bool
-        let crop: CGRect?
         let muteAudio: Bool
         let destination: Destination
         let editPlugin: String?
@@ -98,23 +95,6 @@ final class Editor: NSWindowController {
         window.center()
 
         preview.playerLayer.player = player
-        preview.onChange = { [weak self] crop in
-            guard let self else { return }
-            showHoverFrame(at: nil)
-            self.crop = crop
-            let size = crop?.size ?? videoSize
-            cropStatus.stringValue = size.width > 0
-                ? "Crop  \(Int(size.width)) × \(Int(size.height)) px"
-                : "Crop"
-            refreshExportSize()
-            scheduleGIFEstimate()
-            persistEdits()
-        }
-        let cropControls = NSStackView(views: [
-            cropStatus,
-            NSButton(title: "Reset Crop", target: self, action: #selector(resetCrop))
-        ])
-        cropControls.spacing = 10
 
         playback.target = self
         playback.action = #selector(togglePlayback)
@@ -191,7 +171,7 @@ final class Editor: NSWindowController {
         exportControls.alignment = .leading
         exportControls.spacing = 7
 
-        let controls = Kap2SurfaceStack(views: [playbackRow, timeline, cropControls, exportControls])
+        let controls = Kap2SurfaceStack(views: [playbackRow, timeline, exportControls])
         controls.orientation = .vertical
         controls.alignment = .leading
         controls.spacing = 8
@@ -316,7 +296,6 @@ final class Editor: NSWindowController {
         gifEstimate.stringValue = "Loading…"
         videoSize = .zero
         duration = 0
-        preview.setVideoSize(.zero)
         source = url
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
@@ -350,15 +329,13 @@ final class Editor: NSWindowController {
                 videoSize = geometry.size
                 self.hasAudio = hasAudio
                 muteAudio = saved.muteAudio ?? false
-                preview.setVideoSize(videoSize)
                 duration = length
                 timeline.reset(duration: length, start: saved.start, end: saved.end)
-                preview.restoreCrop(saved.crop)
                 let format = VideoExport(rawValue: saved.format) ?? .mp4
                 formatPicker.selectItem(at: VideoExport.allCases.firstIndex(of: format) ?? 0)
                 sourceFPS = nominalFPS.isFinite && nominalFPS > 0 ? Int(min(240, nominalFPS.rounded())) : 30
                 exportFPS = boundedFPS(saved.exportFPS ?? (format == .gif ? saved.gifFPS : sourceFPS))
-                let longestSide = max(exportArea.width, exportArea.height)
+                let longestSide = max(videoSize.width, videoSize.height)
                 exportScale = boundedScale(saved.exportScale ?? (format == .gif ? min(1, Double(saved.gifSide) / longestSide) : 1))
                 editPlugin = saved.editPlugin
                 loopOverride = saved.exportLoops
@@ -395,28 +372,24 @@ final class Editor: NSWindowController {
 
     private func persistEdits() {
         guard !restoring, duration > 0, let entryID else { return }
-        library.updateSettings(entryID, EditSettings(start: timeline.start, end: timeline.end, crop: crop,
+        // Retain a legacy crop for older versions that can display and edit it.
+        let savedCrop = library.settings(entryID).crop
+        library.updateSettings(entryID, EditSettings(start: timeline.start, end: timeline.end, crop: savedCrop,
             format: selectedFormat.rawValue, gifSide: gifSettings.longestSide, gifFPS: exportFPS,
             muteAudio: muteAudio ? true : nil, exportScale: exportScale, exportFPS: exportFPS,
             exportDestination: selectedDestination.key, editPlugin: editPlugin, exportLoops: loopOverride))
     }
 
-    @objc private func resetCrop() { preview.resetCrop() }
-
-    private var exportArea: CGSize { crop?.size ?? videoSize }
-
     private var outputSize: ExportSize {
-        let area = exportArea
         func dimension(_ value: CGFloat) -> Int {
             let pixels = max(2, Int((value * exportScale).rounded()))
             return selectedFormat.isAnimatedImage ? pixels : max(2, pixels - pixels % 2)
         }
-        return ExportSize(width: dimension(area.width), height: dimension(area.height))
+        return ExportSize(width: dimension(videoSize.width), height: dimension(videoSize.height))
     }
 
     private func boundedScale(_ scale: Double) -> Double {
-        let area = exportArea
-        let shortest = max(min(area.width, area.height), 1)
+        let shortest = max(min(videoSize.width, videoSize.height), 1)
         return scale.isFinite ? min(1, max(2 / shortest, scale)) : 1
     }
 
@@ -450,7 +423,7 @@ final class Editor: NSWindowController {
             if field === fpsField {
                 exportFPS = boundedFPS(value)
             } else {
-                let sourceSize = field === widthField ? exportArea.width : exportArea.height
+                let sourceSize = field === widthField ? videoSize.width : videoSize.height
                 exportScale = boundedScale(Double(value) / max(1, sourceSize))
             }
         }
@@ -472,7 +445,6 @@ final class Editor: NSWindowController {
         previous?.cancel()
         guard !restoring, selectedFormat == .gif, let source, duration > 0, window?.isVisible == true else { return }
         let range = CMTimeRange(start: time(timeline.start), end: time(timeline.end))
-        let crop = crop
         let settings = gifSettings
         gifEstimate.stringValue = "Estimating GIF size…"
         let debounceUntil = ContinuousClock.now.advanced(by: .milliseconds(240))
@@ -482,7 +454,7 @@ final class Editor: NSWindowController {
                 try Task.checkCancellation()
                 try await Task.sleep(until: debounceUntil, clock: .continuous)
                 try Task.checkCancellation()
-                let bytes = try await VideoExport.estimateGIF(source: source, range: range, settings: settings, crop: crop)
+                let bytes = try await VideoExport.estimateGIF(source: source, range: range, settings: settings)
                 try Task.checkCancellation()
                 let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
                 self?.gifEstimate.stringValue = "GIF ≈ \(formatted)"
@@ -570,7 +542,7 @@ final class Editor: NSWindowController {
         persistEdits()
     }
 
-    @objc private func managePlugins() { KapPluginsWindow.shared.present() }
+    @objc private func managePlugins() { KapPluginPreferences.shared.present() }
 
     @objc private func formatChanged() {
         reloadDestinations()
@@ -587,7 +559,7 @@ final class Editor: NSWindowController {
         chooseDestination(ExportRequest(source: source, format: selectedFormat,
             range: CMTimeRange(start: time(timeline.start), end: time(timeline.end)),
             size: outputSize, fps: exportFPS, loops: loopExport.state == .on, lossyGIF: AppOptions.shared.lossyGIF,
-            crop: crop, muteAudio: muteAudio,
+            muteAudio: muteAudio,
             destination: selectedDestination, editPlugin: editPlugin))
     }
 
@@ -706,13 +678,12 @@ final class Editor: NSWindowController {
                 }
                 var source = request.source
                 var range = request.range
-                var crop = request.crop
                 if let service = KapPlugins.shared.service(request.editPlugin, kind: .edit) {
                     try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false,
                                                             attributes: [.posixPermissions: 0o700])
                     let input = workspace.appending(path: "input.mp4")
                     let edited = workspace.appending(path: "edited.mp4")
-                    try await VideoExport.mp4.write(source: source, destination: input, range: range, crop: crop,
+                    try await VideoExport.mp4.write(source: source, destination: input, range: range,
                                                       muteAudio: request.muteAudio, size: request.size, fps: request.fps)
                     try await KapPlugins.shared.edit(service, input: input, output: edited, format: request.format,
                         size: request.size, fps: request.fps, duration: range.duration.seconds,
@@ -724,12 +695,11 @@ final class Editor: NSWindowController {
                         throw KapPluginError("\(service.title) did not produce a playable MP4 file.")
                     }
                     range = CMTimeRange(start: .zero, duration: length)
-                    crop = nil
                 } else if request.editPlugin != nil {
                     throw KapPluginError("The selected edit plugin is unavailable.")
                 }
                 try await request.format.write(source: source, destination: destination, range: range,
-                                                gifSettings: GIFSettings(lossy: request.lossyGIF), crop: crop,
+                                                gifSettings: GIFSettings(lossy: request.lossyGIF),
                                                 muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
                 try Task.checkCancellation()
                 var status: String?
@@ -755,7 +725,6 @@ final class Editor: NSWindowController {
                     }
                     let exportSource = source
                     let exportRange = range
-                    let exportCrop = crop
                     var alternatives: [VideoExport: Task<URL, Error>] = [:]
                     defer { alternatives.values.forEach { $0.cancel() } }
                     try await KapPlugins.shared.share(service, file: destination, format: request.format,
@@ -769,7 +738,7 @@ final class Editor: NSWindowController {
                                 .appendingPathExtension(alternate.fileExtension)
                             try await alternate.write(source: exportSource, destination: alternateFile, range: exportRange,
                                 gifSettings: GIFSettings(lossy: request.lossyGIF),
-                                crop: exportCrop, muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
+                                muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
                             return alternateFile
                         }
                         alternatives[alternate] = converted
@@ -779,13 +748,11 @@ final class Editor: NSWindowController {
                 }
                 completed = true
                 history.finish(historyID, status: .completed, detail: status)
-                AppOptions.shared.track(.exportCompleted)
                 if !resultView.isHidden { resultView.show(destination, format: request.format, status: status) }
             } catch {
                 let canceled = Task.isCancelled || error is CancellationError
                 history.finish(historyID, status: canceled ? .canceled : .failed,
                                detail: canceled ? nil : error.localizedDescription)
-                if !canceled { AppOptions.shared.track(.exportFailed) }
                 if !resultView.isHidden {
                     resultView.fail(canceled ? "Export canceled" : "Export failed. \(error.localizedDescription)")
                 }

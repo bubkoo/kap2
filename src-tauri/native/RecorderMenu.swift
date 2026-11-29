@@ -22,6 +22,24 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     private let applicationRecordingMenu = NSMenu(title: "Recording")
     private var status = RecorderStatus.ready
     private var statusLabel = "Ready"
+    private var recordingAnimation: Timer?
+    private var recordingFrame = 0
+    private lazy var recordingFrames = (0..<18).map { frame -> NSImage in
+        let pulse = (1 - cos(CGFloat(frame) * .pi / 9)) / 2
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            NSColor.systemRed.setStroke()
+            let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 2.7, dy: 2.7))
+            ring.lineWidth = 1.4
+            ring.stroke()
+            let inset = 6.3 - 1.4 * pulse
+            NSColor.systemRed.withAlphaComponent(0.75 + 0.25 * pulse).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: inset, dy: inset)).fill()
+            return true
+        }
+        image.isTemplate = false
+        image.accessibilityDescription = "Recording"
+        return image
+    }
     var showPreferences: (() -> Void)?
     private enum Action: Int {
         case prepare, camera, device, pause, stop, preferences, systemAudio, microphoneOff, microphoneDevice, openVideo,
@@ -46,9 +64,12 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             button.addSubview(dropView)
         }
         update(.ready)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(updateRecordingAnimation),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
 
     func update(_ status: RecorderStatus) {
+        let previous = self.status
         self.status = status
         let (symbol, label, help) = switch status {
         case .selecting: ("viewfinder", "Choosing Source", "Show Recording Controls")
@@ -67,13 +88,34 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         case .ready: ("record.circle", "Ready", "Show Recording Toolbar")
         }
         statusLabel = label
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
-            .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
-        image?.isTemplate = true
-        statusItem.button?.image = image
+        if status != .recording {
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+                .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
+            image?.isTemplate = true
+            statusItem.button?.image = image
+        }
         statusItem.button?.setAccessibilityLabel("Kap2 · \(label)")
         statusItem.button?.setAccessibilityHelp(help)
         statusItem.button?.toolTip = "Kap2 · \(label)\n\(help)"
+        if previous != status { updateRecordingAnimation() }
+    }
+
+    @objc private func updateRecordingAnimation() {
+        recordingAnimation?.invalidate()
+        recordingAnimation = nil
+        guard status == .recording else { return }
+        recordingFrame = 0
+        advanceRecordingFrame()
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let timer = Timer(timeInterval: 1.0 / 12, target: self,
+                          selector: #selector(advanceRecordingFrame), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        recordingAnimation = timer
+    }
+
+    @objc private func advanceRecordingFrame() {
+        statusItem.button?.image = recordingFrames[recordingFrame]
+        recordingFrame = (recordingFrame + 1) % recordingFrames.count
     }
 
     @objc private func activateStatusButton() { handleClick(nil) }
@@ -277,10 +319,10 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
                 recorder.openRecordings()
             case .plugins:
                 recorder.dismissPicker()
-                KapPluginsWindow.shared.present()
+                KapPluginPreferences.shared.present()
             case .toggleRecordPlugin:
                 guard let service = KapPlugins.shared.service(value, kind: .record) else { return }
-                KapPluginsWindow.shared.toggleFromMenu(service)
+                KapPluginPreferences.shared.toggleFromMenu(service)
             case .exportHistory:
                 recorder.dismissPicker()
                 ExportHistoryWindow.shared.present()

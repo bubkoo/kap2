@@ -1,12 +1,20 @@
 use std::{
-    ffi::{CStr, CString, c_char},
+    ffi::{CStr, CString, c_char, c_void},
     path::PathBuf,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 use tauri::{ActivationPolicy, Emitter, Manager};
 
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+#[derive(serde::Serialize)]
+struct PluginNavigation {
+    message: Option<String>,
+}
+
+static PLUGIN_NAVIGATION: Mutex<Option<PluginNavigation>> = Mutex::new(None);
+
 extern "C" fn request_exit() {
     if let Some(app) = APP.get() {
         app.exit(0);
@@ -41,6 +49,49 @@ extern "C" fn show_preferences() {
     }
 }
 
+extern "C" fn show_plugin_preferences(message: *const c_char) {
+    if let Ok(mut navigation) = PLUGIN_NAVIGATION.lock() {
+        let message = (!message.is_null()).then(|| {
+            unsafe { CStr::from_ptr(message) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        *navigation = Some(PluginNavigation { message });
+    }
+    show_preferences();
+    if let Some(app) = APP.get() {
+        let _ = app.emit("open-plugin-preferences", ());
+    }
+}
+
+extern "C" fn plugin_catalog_changed() {
+    if let Some(app) = APP.get() {
+        let _ = app.emit("plugins-changed", ());
+    }
+}
+
+type PluginResult = Result<serde_json::Value, String>;
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum PluginReply {
+    Value { value: serde_json::Value },
+    Error { error: String },
+}
+
+extern "C" fn complete_plugin_preference(context: *mut c_void, payload: *const c_char) {
+    // Each Swift request calls this once and keeps its JSON string alive for this call.
+    let sender =
+        unsafe { Box::from_raw(context.cast::<tauri::async_runtime::Sender<PluginResult>>()) };
+    let data = unsafe { CStr::from_ptr(payload) }.to_bytes();
+    let result = match serde_json::from_slice::<PluginReply>(data) {
+        Ok(PluginReply::Value { value }) => Ok(value),
+        Ok(PluginReply::Error { error }) => Err(error),
+        Err(_) => Err("Could not read the plugin response.".into()),
+    };
+    let _ = sender.try_send(result);
+}
+
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 #[repr(i32)]
 #[serde(rename_all = "lowercase")]
@@ -73,7 +124,15 @@ unsafe extern "C" {
     fn kap2_choose_export_folder();
     fn kap2_reveal_export_folder();
     fn kap2_open_login_items_settings();
-    fn kap2_show_plugins();
+    fn kap2_connect_plugin_preferences(
+        open: extern "C" fn(*const c_char),
+        changed: extern "C" fn(),
+    );
+    fn kap2_plugin_preference(
+        request: *const c_char,
+        context: *mut c_void,
+        reply: extern "C" fn(*mut c_void, *const c_char),
+    );
     fn kap2_show_export_history();
     fn kap2_appearance() -> i32;
     fn kap2_set_appearance(value: i32);
@@ -129,12 +188,31 @@ fn app_options_action(app: tauri::AppHandle, action: &str) -> Result<(), String>
         "chooseFolder" => kap2_choose_export_folder,
         "revealFolder" => kap2_reveal_export_folder,
         "loginItems" => kap2_open_login_items_settings,
-        "plugins" => kap2_show_plugins,
         "exports" => kap2_show_export_history,
         _ => return Err("Unsupported preferences action".into()),
     };
     app.run_on_main_thread(move || unsafe { call() })
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn take_plugin_navigation() -> Option<PluginNavigation> {
+    PLUGIN_NAVIGATION.lock().ok()?.take()
+}
+
+#[tauri::command]
+async fn plugin_preference(app: tauri::AppHandle, request: serde_json::Value) -> PluginResult {
+    let request = CString::new(request.to_string()).map_err(|error| error.to_string())?;
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    app.run_on_main_thread(move || {
+        let context = Box::into_raw(Box::new(sender)).cast();
+        unsafe { kap2_plugin_preference(request.as_ptr(), context, complete_plugin_preference) };
+    })
+    .map_err(|error| error.to_string())?;
+    receiver
+        .recv()
+        .await
+        .unwrap_or_else(|| Err("The plugin request ended unexpectedly.".into()))
 }
 
 #[tauri::command]
@@ -188,6 +266,8 @@ pub fn run() {
             request_app_options,
             update_app_option,
             app_options_action,
+            take_plugin_navigation,
+            plugin_preference,
             appearance_preference,
             set_appearance,
             choose_video,
@@ -218,6 +298,7 @@ pub fn run() {
                 kap2_set_appearance_callback(update_appearance);
                 kap2_set_audio_preferences_callback(update_audio_preferences);
                 kap2_set_app_options_callback(update_app_options);
+                kap2_connect_plugin_preferences(show_plugin_preferences, plugin_catalog_changed);
                 kap2_set_appearance(kap2_appearance());
                 kap2_initialize_recorder_menu(show_preferences);
                 kap2_initialize_recovery();

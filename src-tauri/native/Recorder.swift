@@ -524,7 +524,6 @@ final class Recorder {
         if session.isClosing {
             requestStop(session, segment: segment)
         } else if session.phase == .starting || session.phase == .resuming {
-            if session.phase == .starting { AppOptions.shared.track(.recordingStarted) }
             if session.phase == .starting, case let .screen(target, _) = session.source {
                 recent.remember(target)
                 startPluginHooks(session)
@@ -712,7 +711,6 @@ final class Recorder {
             guard let self else { return }
             switch result {
             case .success(let url):
-                AppOptions.shared.track(.recordingSaved)
                 addToHistory(url, recording: id)
                 if quitWhenSaved { quit() }
                 else { publishState(); editor.showRecording(url) }

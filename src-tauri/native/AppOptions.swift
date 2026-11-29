@@ -1,7 +1,6 @@
 import AppKit
 import AVFoundation
 import Darwin
-import OSLog
 import ServiceManagement
 
 @MainActor
@@ -10,7 +9,7 @@ final class AppOptions: NSObject {
     static let changed = Notification.Name("Kap2AppOptionsChanged")
 
     private enum Key: String {
-        case showCursor, highlightClicks, captureFPS, microphoneID, loopExports, lossyGIF, allowAnalytics
+        case showCursor, highlightClicks, captureFPS, microphoneID, loopExports, lossyGIF
         case shortcutsEnabled, shortcut, exportFolderPath, exportFolderBookmark
     }
 
@@ -27,7 +26,6 @@ final class AppOptions: NSObject {
         let microphones: [Microphone]
         let loopExports: Bool
         let lossyGIF: Bool
-        let allowAnalytics: Bool
         let shortcutsEnabled: Bool
         let shortcut: RecordingShortcut
         let shortcutIssue: String?
@@ -37,7 +35,6 @@ final class AppOptions: NSObject {
     }
 
     private let defaults = UserDefaults.standard
-    private let usageLog = Logger(subsystem: "com.bubkoo.kap2", category: "Usage")
     private var shortcutIssue: String?
     var sendSnapshot: (@convention(c) (UnsafePointer<CChar>) -> Void)?
 
@@ -98,18 +95,6 @@ final class AppOptions: NSObject {
         notify()
     }
 
-    func track(_ event: UsageEvent) {
-        guard defaults.bool(forKey: Key.allowAnalytics.rawValue) else { return }
-        usageLog.notice("\(event.rawValue, privacy: .public)")
-    }
-
-    enum UsageEvent: String {
-        case recordingStarted = "Recording started"
-        case recordingSaved = "Recording saved"
-        case exportCompleted = "Export completed"
-        case exportFailed = "Export failed"
-    }
-
     func chooseExportFolder() {
         let panel = NSOpenPanel()
         panel.title = "Choose Export Folder"
@@ -143,7 +128,7 @@ final class AppOptions: NSObject {
         let devices = MediaInputs.microphones.map { Microphone(id: $0.uniqueID, title: $0.localizedName) }
         let snapshot = Snapshot(showCursor: showCursor, highlightClicks: highlightClicks, captureFPS: captureFPS,
             microphoneID: microphoneID ?? "", microphones: devices, loopExports: loopExports, lossyGIF: lossyGIF,
-            allowAnalytics: defaults.bool(forKey: Key.allowAnalytics.rawValue), shortcutsEnabled: shortcutsEnabled,
+            shortcutsEnabled: shortcutsEnabled,
             shortcut: shortcut, shortcutIssue: shortcutIssue, exportFolder: (exportFolder.path as NSString).abbreviatingWithTildeInPath,
             loginStatus: LoginPreference.status, issue: issue)
         if let data = try? JSONEncoder().encode(snapshot) {
@@ -169,7 +154,7 @@ final class AppOptions: NSObject {
                 else { throw OptionError.unavailableMicrophone }
                 selectMicrophone(id.isEmpty ? nil : id, enable: false)
                 return
-            case "loopExports", "lossyGIF", "allowAnalytics":
+            case "loopExports", "lossyGIF":
                 defaults.set(try update.requireBool(), forKey: update.field)
             case "shortcutsEnabled":
                 let enabled = try update.requireBool()
