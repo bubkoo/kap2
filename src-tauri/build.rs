@@ -17,6 +17,7 @@ fn main() {
         "native/MediaSourcePicker.swift",
         "native/MediaCapture.swift",
         "native/RecordingShortcut.swift",
+        "native/PermissionHelpPanel.swift",
         "native/Recorder.swift",
         "native/RecorderMenu.swift",
         "native/RecordingJoin.swift",

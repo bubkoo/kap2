@@ -6,7 +6,7 @@ enum WindowActivation {
     enum Result { case raised, needsAccessibility, unavailable }
 
     @MainActor
-    static func bringForward(_ window: SCWindow, requestAccess: Bool) async -> Result {
+    static func bringForward(_ window: SCWindow) async -> Result {
         guard let pid = window.owningApplication?.processID,
               let owner = NSRunningApplication(processIdentifier: pid) else { return .unavailable }
         let id = window.windowID
@@ -20,10 +20,6 @@ enum WindowActivation {
             raise.cancel()
         }
         guard !Task.isCancelled else { return .unavailable }
-        if result == .needsAccessibility, requestAccess {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-        }
         guard result == .raised, !owner.isActive else { return result }
         guard NSApp.isActive else { return .unavailable }
         NSApp.yieldActivation(to: owner)

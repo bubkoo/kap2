@@ -46,10 +46,11 @@ extension NSAppearance {
 class Kap2SurfaceStack: NSStackView {
     private var floating = false
 
-    func style(cornerRadius: CGFloat, floating: Bool = false) {
+    func style(cornerRadius: CGFloat, floating: Bool = false, showsBorder: Bool = true) {
         self.floating = floating
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
+        layer?.borderWidth = showsBorder ? 1 : 0
         updateSurface()
     }
 
@@ -62,7 +63,6 @@ class Kap2SurfaceStack: NSStackView {
         let dark = effectiveAppearance.kap2IsDark
         let value: CGFloat = if floating { dark ? 0.16 : 0.99 } else { dark ? 0.16 : 0.96 }
         layer?.backgroundColor = NSColor(calibratedWhite: value, alpha: 1).cgColor
-        layer?.borderWidth = 1
         layer?.borderColor = (dark ? NSColor.white : .black).withAlphaComponent(dark ? 0.10 : 0.07).cgColor
     }
 }

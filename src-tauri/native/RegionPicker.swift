@@ -21,9 +21,10 @@ final class RegionPicker: NSObject {
     private var selectedWindow: SCWindow?
     private var windowPicker: WindowPicker?
     private var windowActivation: Task<Void, Never>?
+    private var toolbarFocusOwner: pid_t?
+    private var waitingForWindowAccess = false
     private let areaControls = AreaControls()
     private let dimensions = NSTextField(labelWithString: "")
-    private let focusWindowButton = NSButton()
     private let areaButton = NSButton()
     private let windowButton = NSButton()
     private let record = NSButton()
@@ -92,22 +93,20 @@ final class RegionPicker: NSObject {
         if mode == .region { enterAreaMode() }
         makeToolbar(on: activeView?.window?.screen ?? NSScreen.main)
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+            guard let self, let window = event.window, NSApp.modalWindow == nil,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
             if let windowPicker = self.windowPicker {
-                if event.keyCode == 53 {
-                    windowPicker.close()
-                    return nil
-                }
-                return event
-            }
-            if event.keyCode == 53 {
-                self.finish(nil)
+                guard window === windowPicker.window, event.keyCode == 53 else { return event }
+                if !event.isARepeat { windowPicker.close() }
                 return nil
             }
-            if [36, 76].contains(event.keyCode), event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-               let window = event.window, self.record.isEnabled,
-               self.toolbar?.firstResponder.flatMap({ $0 as? NSTextView })?.isFieldEditor != true,
-               window === self.toolbar || self.windows.contains(where: { $0.1 === window }) {
+            guard window === self.toolbar || self.windows.contains(where: { $0.1 === window }) else { return event }
+            if event.keyCode == 53 {
+                if !event.isARepeat { self.finish(nil) }
+                return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 76,
+               self.record.isEnabled, self.toolbar?.firstResponder.flatMap({ $0 as? NSTextView })?.isFieldEditor != true {
                 self.startRecording()
                 return nil
             }
@@ -115,10 +114,13 @@ final class RegionPicker: NSObject {
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(cancelSelection),
             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidResignActive),
+            name: NSApplication.didResignActiveNotification, object: NSApp)
         refresh()
     }
 
     func focus() {
+        guard !waitingForWindowAccess else { return }
         NSApp.activate(ignoringOtherApps: true)
         if let windowPicker { windowPicker.window?.makeKeyAndOrderFront(nil) }
         else { toolbar?.makeKeyAndOrderFront(nil) }
@@ -139,13 +141,6 @@ final class RegionPicker: NSObject {
         dimensions.textColor = .secondaryLabelColor
         dimensions.lineBreakMode = .byTruncatingTail
         dimensions.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        focusWindowButton.title = "Bring Window Forward"
-        focusWindowButton.bezelStyle = .accessoryBarAction
-        focusWindowButton.controlSize = .small
-        focusWindowButton.toolTip = "Allow Accessibility access to bring the selected window forward."
-        focusWindowButton.target = self
-        focusWindowButton.action = #selector(requestWindowFocus)
-        focusWindowButton.isHidden = true
         configure(areaButton, symbol: "crop", title: "Area Options", action: #selector(toggleAreaOptions))
         configure(windowButton, symbol: "macwindow", title: "Select Window", action: #selector(showWindows))
         configure(record, symbol: "record.circle", title: "Record", action: #selector(startRecording), size: 38)
@@ -158,7 +153,7 @@ final class RegionPicker: NSObject {
         controls.distribution = .fillEqually
         controls.spacing = 10
         NSLayoutConstraint.activate(controls.arrangedSubviews.map { $0.heightAnchor.constraint(equalToConstant: 48) })
-        let bubble = Kap2SurfaceStack(views: [controls, areaControls, dimensions, focusWindowButton])
+        let bubble = Kap2SurfaceStack(views: [controls, areaControls, dimensions])
         bubble.orientation = .vertical
         bubble.alignment = .centerX
         bubble.spacing = 6
@@ -222,21 +217,31 @@ final class RegionPicker: NSObject {
     @objc private func showWindows() {
         guard windowPicker == nil, let toolbar, let screen = toolbar.screen ?? NSScreen.main else { return }
         windowActivation?.cancel()
+        toolbarFocusOwner = nil
         let picker = WindowPicker(screen: screen, level: toolbar.level,
                                   chosenID: mode == .window ? selectedWindow?.windowID : nil) { [weak self] window in
             guard let self, !self.finished else { return }
             self.windowPicker = nil
             if let window { self.setWindow(window) }
             self.refresh(placeToolbar: false)
-            for (_, overlay, _) in self.windows { overlay.orderFrontRegardless() }
-            self.positionToolbar()
-            self.toolbar?.makeKeyAndOrderFront(nil)
+            self.restoreSelection()
             if window != nil { self.bringSelectedWindowForward() }
         }
         windowPicker = picker
-        toolbar.orderOut(nil)
-        for (_, overlay, _) in windows { overlay.orderOut(nil) }
+        hideSelection()
+        NSApp.activate()
         picker.present()
+    }
+
+    private func hideSelection() {
+        toolbar?.orderOut(nil)
+        for (_, overlay, _) in windows { overlay.orderOut(nil) }
+    }
+
+    private func restoreSelection() {
+        for (_, overlay, _) in windows { overlay.orderFrontRegardless() }
+        positionToolbar()
+        toolbar?.makeKeyAndOrderFront(nil)
     }
 
     private func setWindow(_ window: SCWindow) {
@@ -251,25 +256,52 @@ final class RegionPicker: NSObject {
         activeDisplay = largest?.0 ?? activeDisplay
     }
 
-    @objc private func requestWindowFocus() { bringSelectedWindowForward(requestAccess: true) }
-
-    private func bringSelectedWindowForward(requestAccess: Bool = false) {
-        guard let selectedWindow else { return }
-        windowActivation?.cancel()
+    private func bringSelectedWindowForward() {
+        guard mode == .window, let selectedWindow else { return }
+        resetWindowActivation()
         windowActivation = Task { [weak self] in
-            let result = await WindowActivation.bringForward(selectedWindow, requestAccess: requestAccess)
+            var result = await WindowActivation.bringForward(selectedWindow)
+            guard !Task.isCancelled else { return }
+            if result == .needsAccessibility {
+                self?.waitingForWindowAccess = true
+                self?.hideSelection()
+                let granted = await PermissionHelpPanel.requestAccess(to: .accessibility)
+                guard let self, !Task.isCancelled else { return }
+                self.waitingForWindowAccess = false
+                NSApp.activate(ignoringOtherApps: true)
+                self.restoreSelection()
+                if granted { result = await WindowActivation.bringForward(selectedWindow) }
+            }
             guard let self, !Task.isCancelled else { return }
             windowActivation = nil
-            focusWindowButton.isHidden = result != .needsAccessibility
-            dimensions.toolTip = result == .unavailable ? "Could not bring this window forward." : nil
-            positionToolbar()
+            waitingForWindowAccess = false
+            dimensions.toolTip = result == .raised ? nil : "Could not bring this window forward."
+            if result == .raised {
+                toolbarFocusOwner = selectedWindow.owningApplication?.processID
+                if !NSApp.isActive { focusToolbar() }
+            }
         }
+    }
+
+    @objc private func appDidResignActive() {
+        guard toolbarFocusOwner != nil else { return }
+        // The workspace can announce the front app before AppKit releases our key window.
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated { self?.focusToolbar() }
+        }
+    }
+
+    private func focusToolbar() {
+        guard let owner = toolbarFocusOwner else { return }
+        toolbarFocusOwner = nil
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == owner { toolbar?.makeKey() }
     }
 
     private func resetWindowActivation() {
         windowActivation?.cancel()
         windowActivation = nil
-        focusWindowButton.isHidden = true
+        toolbarFocusOwner = nil
+        waitingForWindowAccess = false
         dimensions.toolTip = nil
     }
 
@@ -367,7 +399,7 @@ final class RegionPicker: NSObject {
     private func positionToolbar() {
         guard let toolbar, let view = activeView, let overlay = view.window, let screen = overlay.screen else { return }
         let available = screen.visibleFrame.insetBy(dx: 12, dy: 10)
-        let height: CGFloat = !areaControls.isHidden ? 212 : mode == .window ? (focusWindowButton.isHidden ? 104 : 128) : 74
+        let height: CGFloat = !areaControls.isHidden ? 212 : mode == .window ? 104 : 74
         var frame = toolbar.frame
         frame.size.height = height
         frame.origin = CGPoint(x: available.midX - frame.width / 2, y: available.minY + 24)
@@ -400,7 +432,10 @@ final class RegionPicker: NSObject {
         }
     }
 
-    @objc private func cancelSelection() { finish(nil) }
+    @objc private func cancelSelection() {
+        if !waitingForWindowAccess { finish(nil) }
+    }
+
 
     func finish(_ selection: CaptureRegion?) {
         guard !finished else { return }
@@ -409,6 +444,7 @@ final class RegionPicker: NSObject {
         windowPicker?.close()
         windowPicker = nil
         NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         toolbar?.close()
         toolbar = nil

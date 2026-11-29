@@ -61,7 +61,10 @@ func kap2ImportRecordings(_ encoded: UnsafePointer<CChar>?) {
 
 @_cdecl("kap2_initialize_recovery")
 @MainActor
-func kap2InitializeRecovery() { Recorder.shared.initializeRecovery() }
+func kap2InitializeRecovery() {
+    Recorder.shared.initializeRecovery()
+    Recorder.shared.resumeScreenPermissionRequest()
+}
 
 @_cdecl("kap2_show_recovery")
 @MainActor
@@ -146,9 +149,11 @@ final class Recorder {
     }
 
     private func preparePicker() async {
-        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            if !Task.isCancelled { _ = showPermissionHelp(.screen) }
-            return
+        if !RecordingPermission.screen.isGranted {
+            let isAppBundle = Bundle.main.bundleURL.pathExtension.caseInsensitiveCompare("app") == .orderedSame
+            if isAppBundle || !CGRequestScreenCaptureAccess() {
+                guard await PermissionHelpPanel.requestAccess(to: .screen) else { return }
+            }
         }
         guard !Task.isCancelled else { return }
         let content: SCShareableContent
@@ -435,7 +440,7 @@ final class Recorder {
             if recovery.isSaving { showRecovery() }
             else if let picker { picker.finish(nil) }
             else if let mediaPicker { mediaPicker.close() }
-            else { preparation?.cancel() }
+            else { cancelPreparation() }
             return
         }
         if session.phase == .stopping || session.phase == .failed {
@@ -801,10 +806,22 @@ final class Recorder {
     func chooseVideo() { history.chooseFiles() }
     func openOriginal(_ url: URL) { editor.showRecording(url) }
     func quit() { requestExit?() }
+
+    func resumeScreenPermissionRequest() {
+        guard UserDefaults.standard.bool(forKey: RecordingPermission.pendingScreenKey) else { return }
+        RecordingPermission.screen.clearScreenRequest()
+        if RecordingPermission.screen.isGranted { chooseRegion() }
+    }
+
+    private func cancelPreparation() {
+        preparation?.cancel()
+        RecordingPermission.screen.clearScreenRequest()
+    }
+
     func dismissPicker() {
         if let picker { picker.finish(nil) }
         else if let mediaPicker { mediaPicker.close() }
-        else if !committingSelection { preparation?.cancel() }
+        else if !committingSelection { cancelPreparation() }
     }
     var recordedDuration: Duration { session?.elapsed ?? .zero }
 
@@ -852,33 +869,22 @@ final class Recorder {
         return true
     }
 
-    private enum Permission: String { case screen = "ScreenCapture", camera = "Camera", microphone = "Microphone" }
+    private enum Permission: String { case camera = "Camera", microphone = "Microphone" }
 
     private func showPermissionHelp(_ permission: Permission) -> Bool {
-        let microphone = permission == .microphone
-        let alert = NSAlert()
-        switch permission {
+        let notice: (heading: String, explanation: String) = switch permission {
         case .microphone:
-            alert.messageText = "Allow Kap2 to use the microphone"
-            alert.informativeText = "Allow Kap2 in System Settings > Privacy & Security > Microphone, or continue this recording without a microphone."
+            ("Allow Microphone Access", "Enable Kap2 under Microphone in Privacy & Security to record your voice.")
         case .camera:
-            alert.messageText = "Allow Kap2 to use the camera"
-            alert.informativeText = "Allow Kap2 in System Settings > Privacy & Security > Camera for the selected video input. Then try recording again."
-        case .screen:
-            alert.messageText = "Allow Kap2 to record your screen"
-            alert.informativeText = "Allow Kap2 in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Kap2."
+            ("Allow Camera Access", "Enable Kap2 under Camera in Privacy & Security, then try recording again.")
         }
-        alert.addButton(withTitle: "Open System Settings")
-        let alternative = alert.addButton(withTitle: microphone ? "Continue Without Microphone" : "Later")
-        if microphone { alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}" }
-        else { alternative.keyEquivalent = "\u{1b}" }
-        NSApp.activate(ignoringOtherApps: true)
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn,
+        let response = PermissionHelpPanel(heading: notice.heading, explanation: notice.explanation,
+                                           canContinueWithoutMicrophone: permission == .microphone).present()
+        if response == .openSettings,
            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(permission.rawValue)") {
             NSWorkspace.shared.open(url)
         }
-        return microphone && response == .alertSecondButtonReturn
+        return response == .continueWithoutMicrophone
     }
 
     private func showAlert(_ message: String, detail: String) {
