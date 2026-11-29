@@ -30,6 +30,7 @@ final class ExportResultView: NSView {
         retry.action = #selector(retryExport)
         let header = NSStackView(views: [back, spacer, cancel, retry])
         header.alignment = .centerY
+        header.setHuggingPriority(.defaultHigh, for: .vertical)
 
         let media = NSView()
         media.wantsLayer = true
@@ -71,8 +72,10 @@ final class ExportResultView: NSView {
         footer.orientation = .vertical
         footer.alignment = .leading
         footer.spacing = 8
-        footer.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        let inset: CGFloat = 14
+        footer.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
         footer.style(cornerRadius: 18)
+        footer.setHuggingPriority(.defaultHigh, for: .vertical)
 
         let content = NSStackView(views: [header, media, footer])
         content.orientation = .vertical
@@ -86,7 +89,7 @@ final class ExportResultView: NSView {
             content.trailingAnchor.constraint(equalTo: trailingAnchor),
             content.bottomAnchor.constraint(equalTo: bottomAnchor),
             media.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
-            status.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -28)
+            status.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -2 * inset)
         ] + [header, media, footer].map { $0.widthAnchor.constraint(equalTo: content.widthAnchor) })
     }
 

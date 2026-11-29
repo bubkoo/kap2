@@ -29,7 +29,7 @@ final class KapPluginPreferences: NSObject {
 
     struct Request: Decodable {
         enum Action: String, Decodable {
-            case snapshot, discover, configure, save, install, remove, importFolder, recordService, openLink
+            case snapshot, cachedCatalog, discover, configure, save, install, remove, importFolder, recordService, openLink
         }
         let action: Action
         var name: String?
@@ -67,14 +67,11 @@ final class KapPluginPreferences: NSObject {
             var result: [String: Any] = ["installed": plugins.packages.map(packageInfo)]
             result["issue"] = plugins.loadError
             return result
+        case .cachedCatalog:
+            guard let entries = plugins.cachedRegistryPackages else { return NSNull() }
+            return entries.map(Self.registryInfo)
         case .discover:
-            return try await plugins.discover().map { entry in
-                var result: [String: Any] = ["name": entry.name, "version": entry.version]
-                result["description"] = entry.description
-                result["url"] = Self.webURL(entry.links?.repository)?.absoluteString
-                    ?? "https://www.npmjs.com/package/\(entry.name)"
-                return result
-            }
+            return try await plugins.discover().map(Self.registryInfo)
         case .configure:
             let configuration = try await plugins.configuration(package(named: request.name))
             return configuration.fieldsForPreferences()
@@ -138,6 +135,14 @@ final class KapPluginPreferences: NSObject {
         result["description"] = metadata?.description.flatMap { $0.isEmpty ? nil : $0 }
             ?? package.services.map(\.title).joined(separator: ", ")
         result["url"] = Self.webURL(metadata?.repositoryURL)?.absoluteString
+        return result
+    }
+
+    private static func registryInfo(_ entry: KapPlugins.RegistryPackage) -> [String: Any] {
+        var result: [String: Any] = ["name": entry.name, "version": entry.version]
+        result["description"] = entry.description
+        result["url"] = webURL(entry.links?.repository)?.absoluteString
+            ?? "https://www.npmjs.com/package/\(entry.name)"
         return result
     }
 

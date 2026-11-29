@@ -100,8 +100,8 @@ final class KapPlugins {
         let hasConfig: Bool
     }
 
-    struct RegistryPackage: Decodable {
-        struct Links: Decodable { let repository: String? }
+    struct RegistryPackage: Codable, Sendable {
+        struct Links: Codable, Sendable { let repository: String? }
         let name: String
         let version: String
         let description: String?
@@ -114,28 +114,49 @@ final class KapPlugins {
     }
 
     private let directory: URL
+    private let registryCacheFile: URL
     private let host: KapPluginHost
     private var catalog = Catalog()
+    private var registryRefresh: Task<[RegistryPackage], Error>?
+    private(set) lazy var cachedRegistryPackages: [RegistryPackage]? =
+        try? JSONDecoder().decode([RegistryPackage].self, from: Data(contentsOf: registryCacheFile))
     private(set) var loadError: String?
 
     var packages: [KapPluginPackage] { catalog.packages }
     var enabledServices: [KapPluginService] { services(.record).filter { catalog.enabled.contains($0.id) } }
 
     func discover() async throws -> [RegistryPackage] {
+        if let registryRefresh { return try await registryRefresh.value }
+
+        let task = Task { try await fetchRegistry() }
+        registryRefresh = task
+        defer { registryRefresh = nil }
+        return try await task.value
+    }
+
+    private func fetchRegistry() async throws -> [RegistryPackage] {
         let url = URL(string: "https://registry.npmjs.org/-/v1/search?text=keywords%3Akap-plugin&size=100")!
         let request = URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData, timeoutInterval: 20)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw KapPluginError("The npm plugin catalog is unavailable. Try Discover again.")
+            throw KapPluginError("The npm plugin catalog is unavailable. Try Refresh again.")
         }
         let results = try JSONDecoder().decode(RegistrySearch.self, from: data)
-        return results.objects.map(\.package).filter { Self.isRegistryName($0.name) }
+        let packages = results.objects.map(\.package).filter { Self.isRegistryName($0.name) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        cachedRegistryPackages = packages
+        if let cache = try? JSONEncoder().encode(packages) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                      attributes: [.posixPermissions: 0o700])
+            try? cache.write(to: registryCacheFile, options: .atomic)
+        }
+        return packages
     }
 
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "Kap2/Plugins", directoryHint: .isDirectory),
          script: URL? = nil) {
         self.directory = directory
+        registryCacheFile = directory.appending(path: "registry-cache.json")
         host = KapPluginHost(directory: directory, script: script)
         let url = directory.appending(path: "plugins.json")
         if FileManager.default.fileExists(atPath: url.path) {

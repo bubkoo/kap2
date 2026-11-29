@@ -27,7 +27,7 @@ final class WindowPicker: NSWindowController, NSWindowDelegate, NSCollectionView
                           width: size.width, height: size.height)
         let panel = NSPanel(contentRect: rect, styleMask: [.titled, .closable], backing: .buffered, defer: false, screen: screen)
         super.init(window: panel)
-        panel.title = "Choose a Window to Record"
+        setCenteredWindowTitle("Choose a Window to Record", on: panel)
         panel.level = level
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.backgroundColor = .windowBackgroundColor

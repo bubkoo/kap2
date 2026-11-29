@@ -1,4 +1,11 @@
 import AppKit
+import UniformTypeIdentifiers
+
+enum VideoInput {
+    static let extensions = ["mp4", "mov", "m4v"]
+    static var contentTypes: [UTType] { extensions.compactMap { UTType(filenameExtension: $0) } }
+    static func supports(_ url: URL) -> Bool { url.isFileURL && extensions.contains(url.pathExtension.lowercased()) }
+}
 
 struct EditSettings: Codable, Equatable {
     var start = 0.0
@@ -38,6 +45,7 @@ struct RecordingEntry: Codable, Identifiable {
     var fingerprint: Fingerprint
     var duration: Double?
     var videoSize: CGSize?
+    var frameRate: Int?
     var edits: EditSettings?
 }
 
@@ -47,7 +55,7 @@ enum LibraryError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadable: "Video unavailable. Check its location and file permissions."
-        case .unsupported: "Please choose an MP4 video file."
+        case .unsupported: "Please choose an MP4, MOV, or M4V video file."
         }
     }
 }
@@ -101,8 +109,8 @@ final class RecordingLibrary {
     }
 
     @discardableResult
-    func register(_ url: URL, discovered: Bool = false) throws -> RecordingEntry {
-        guard url.isFileURL, url.pathExtension.lowercased() == "mp4" else { throw LibraryError.unsupported }
+    func register(_ url: URL, discovered: Bool = false, frameRate: Int? = nil) throws -> RecordingEntry {
+        guard VideoInput.supports(url) else { throw LibraryError.unsupported }
         let source = url.standardizedFileURL.resolvingSymlinksInPath()
         let fingerprint = try RecordingEntry.Fingerprint(source)
         let identityKeys: Set<URLResourceKey> = [.fileResourceIdentifierKey, .volumeIdentifierKey]
@@ -122,7 +130,9 @@ final class RecordingLibrary {
                 entries[index].edits = nil
                 entries[index].duration = nil
                 entries[index].videoSize = nil
+                entries[index].frameRate = nil
             }
+            if let frameRate { entries[index].frameRate = frameRate }
             entries[index].path = source.path
             entries[index].bookmark = try? source.bookmarkData(options: .minimalBookmark)
             scheduleSave()
@@ -131,7 +141,7 @@ final class RecordingLibrary {
         let date = (try? source.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .now
         let entry = RecordingEntry(id: UUID(), path: source.path,
             bookmark: try? source.bookmarkData(options: .minimalBookmark),
-            addedAt: discovered ? date : .now, recordedAt: date, fingerprint: fingerprint)
+            addedAt: discovered ? date : .now, recordedAt: date, fingerprint: fingerprint, frameRate: frameRate)
         entries.append(entry)
         scheduleSave()
         NotificationCenter.default.post(name: Self.changed, object: self)
@@ -160,10 +170,13 @@ final class RecordingLibrary {
         scheduleSave()
     }
 
-    func updateMetadata(_ id: UUID, duration: Double, size: CGSize) {
+    func updateMetadata(_ id: UUID, duration: Double, size: CGSize, frameRate: Int) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        guard entries[index].duration != duration || entries[index].videoSize != size
+            || entries[index].frameRate != frameRate else { return }
         entries[index].duration = duration
         entries[index].videoSize = size
+        entries[index].frameRate = frameRate
         scheduleSave()
     }
 

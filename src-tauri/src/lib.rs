@@ -46,6 +46,7 @@ extern "C" fn show_preferences() {
     if let Some(window) = APP.get().and_then(|app| app.get_webview_window("main")) {
         let _ = window.show();
         let _ = window.set_focus();
+        let _ = window.emit("preferences-shown", ());
     }
 }
 
@@ -114,6 +115,7 @@ impl From<i32> for Appearance {
 unsafe extern "C" {
     fn kap2_initialize_recorder_menu(show_preferences: extern "C" fn());
     fn kap2_center_preferences_title(window: *mut std::ffi::c_void);
+    fn kap2_reopen_editor() -> bool;
     fn kap2_set_quit_callback(callback: extern "C" fn());
     fn kap2_audio_preferences() -> i32;
     fn kap2_set_audio_preferences(sources: i32);
@@ -316,9 +318,13 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Reopen {
-            has_visible_windows: false,
+            has_visible_windows,
             ..
-        } => show_preferences(),
+        } => {
+            if !unsafe { kap2_reopen_editor() } && !has_visible_windows {
+                show_preferences();
+            }
+        }
         tauri::RunEvent::Opened { urls, .. } => {
             for url in urls.iter().filter(|url| url.scheme() == "kap2") {
                 if let Ok(value) = std::ffi::CString::new(url.as_str()) {

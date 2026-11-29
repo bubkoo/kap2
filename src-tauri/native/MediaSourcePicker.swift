@@ -4,6 +4,7 @@ import AVFoundation
 @MainActor
 final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
     private static let microphonePreference = "cameraOnlyMicrophoneDevice"
+    private static let panelWidth: CGFloat = 424
     let mode: MediaCaptureMode
     private let video = NSPopUpButton()
     private let microphone = NSPopUpButton()
@@ -18,7 +19,7 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
     init(mode: MediaCaptureMode, complete: @escaping (MediaCaptureTarget?) -> Void) {
         self.mode = mode
         self.complete = complete
-        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 424, height: 152),
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: Self.panelWidth, height: 152),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: panel)
         setCenteredWindowTitle(mode == .camera ? "Camera Only" : "USB Device", on: panel)
@@ -55,17 +56,19 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 12
-        content.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+        let inset: CGFloat = 16
+        content.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
         panel.contentView = content
         NSLayoutConstraint.activate([
-            source.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32),
-            actions.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32)
+            content.widthAnchor.constraint(equalToConstant: Self.panelWidth),
+            source.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -2 * inset),
+            actions.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -2 * inset)
         ] + inputViews.map { $0.widthAnchor.constraint(equalTo: source.widthAnchor, constant: -24) })
         panel.initialFirstResponder = video
-        panel.center()
 
         reload(videoID: UserDefaults.standard.string(forKey: videoPreference),
                microphoneID: UserDefaults.standard.string(forKey: Self.microphonePreference))
+        panel.center()
         for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
                 Task { @MainActor in self?.refresh() }
@@ -118,10 +121,12 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
                 ? "Connect and unlock an iPhone or iPad with a USB cable. Tap Trust on the device if prompted."
                 : "Kap2 could not access USB recording sources. Reconnect the device and click Refresh."
             notice.isHidden = !inputs.isEmpty
-            window?.setContentSize(NSSize(width: 424, height: notice.isHidden ? 120 : 178))
         }
         video.isEnabled = !inputs.isEmpty
         record.isEnabled = selectedID(video) != nil
+        if let window, let content = window.contentView {
+            window.setContentSize(NSSize(width: Self.panelWidth, height: ceil(content.fittingSize.height)))
+        }
     }
 
     private func item(for id: String?, in menu: NSPopUpButton) -> NSMenuItem? {

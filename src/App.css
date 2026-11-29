@@ -30,7 +30,7 @@ main {
   min-width: 0;
   overflow: auto;
   padding: 2px 3px 4px;
-  margin-inline: -3px;
+  margin: 0 -3px -4px;
 }
 
 .settings-section { display: grid; gap: 16px; align-content: start; }

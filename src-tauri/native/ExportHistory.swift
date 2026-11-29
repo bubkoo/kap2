@@ -99,6 +99,21 @@ final class ExportHistoryWindow: NSWindowController {
     private let rows = NSStackView()
     private let status = NSTextField(wrappingLabelWithString: "")
 
+    private enum Action: Int {
+        case open, reveal, copy, openOriginal, cancel, retry
+
+        var title: String {
+            switch self {
+            case .open: "Open"
+            case .reveal: "Show in Finder"
+            case .copy: "Copy File"
+            case .openOriginal: "Open Original"
+            case .cancel: "Cancel Export"
+            case .retry: "Retry…"
+            }
+        }
+    }
+
     private init() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 570, height: 408),
                               styleMask: [.titled, .closable, .resizable, .miniaturizable],
@@ -109,10 +124,12 @@ final class ExportHistoryWindow: NSWindowController {
         window.isReleasedWhenClosed = false
         window.center()
 
+        let windowInset: CGFloat = 14
+        let horizontalInsets = 2 * windowInset
         rows.orientation = .vertical
         rows.alignment = .leading
         rows.spacing = 8
-        rows.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+        rows.edgeInsets = NSEdgeInsets(top: windowInset, left: windowInset, bottom: 0, right: windowInset)
         rows.translatesAutoresizingMaskIntoConstraints = false
         let document = NSView()
         document.addSubview(rows)
@@ -126,8 +143,8 @@ final class ExportHistoryWindow: NSWindowController {
 
         let root = NSStackView(views: [scroll, status])
         root.orientation = .vertical
-        root.alignment = .leading
-        root.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
+        root.alignment = .centerX
+        root.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: windowInset, right: 0)
         root.spacing = 8
         root.setHuggingPriority(.defaultLow, for: .vertical)
         window.contentView = root
@@ -138,7 +155,7 @@ final class ExportHistoryWindow: NSWindowController {
             rows.trailingAnchor.constraint(equalTo: document.trailingAnchor),
             rows.bottomAnchor.constraint(equalTo: document.bottomAnchor),
             scroll.widthAnchor.constraint(equalTo: root.widthAnchor),
-            status.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -28)
+            status.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -horizontalInsets)
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(refresh),
                                                name: ExportHistory.changed, object: history)
@@ -164,15 +181,16 @@ final class ExportHistoryWindow: NSWindowController {
         }
         status.stringValue = history.issue ?? ""
         status.isHidden = status.stringValue.isEmpty
+        let horizontalInsets = rows.edgeInsets.left + rows.edgeInsets.right
         if history.entries.isEmpty {
             let empty = NSTextField(labelWithString: "No exports yet. Converted files will appear here.")
             empty.textColor = .secondaryLabelColor
             rows.addArrangedSubview(empty)
         }
         for entry in history.entries {
-            let file = FileManager.default.isReadableFile(atPath: entry.output.path)
-            let icon = ExportHistoryIcon(url: entry.status == .completed && file ? entry.output : nil)
-            icon.image = NSWorkspace.shared.icon(forFile: entry.status == .completed && file ? entry.output.path : entry.source.path)
+            let hasOutput = outputAvailable(entry)
+            let icon = ExportHistoryIcon(url: hasOutput ? entry.output : nil)
+            icon.image = NSWorkspace.shared.icon(forFile: hasOutput ? entry.output.path : entry.source.path)
             icon.widthAnchor.constraint(equalToConstant: 32).isActive = true
             icon.heightAnchor.constraint(equalToConstant: 32).isActive = true
             let title = NSTextField(labelWithString: entry.output.lastPathComponent)
@@ -190,63 +208,112 @@ final class ExportHistoryWindow: NSWindowController {
             details.orientation = .vertical
             details.alignment = .leading
             details.spacing = 3
-            let options = NSButton(image: NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "Export Actions")!,
-                                   target: self, action: #selector(showActions(_:)))
-            options.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
-            options.setAccessibilityLabel("Actions for \(entry.output.lastPathComponent)")
-            let row = Kap2SurfaceStack(views: [icon, details, options])
+            let actions = availableActions(for: entry, hasOutput: hasOutput)
+            var buttons = actions.inline.map { actionButton($0, for: entry) }
+            if !actions.more.isEmpty {
+                let options = NSButton(title: "", target: self, action: #selector(showActions(_:)))
+                options.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More Actions")
+                options.imagePosition = .imageOnly
+                options.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
+                options.controlSize = .small
+                options.setContentCompressionResistancePriority(.required, for: .horizontal)
+                options.toolTip = "More Actions"
+                options.setAccessibilityLabel("More actions for \(entry.output.lastPathComponent)")
+                buttons.append(options)
+            }
+            let controls = NSStackView(views: buttons)
+            controls.spacing = 6
+            controls.alignment = .centerY
+            let row = Kap2SurfaceStack(frame: .zero)
+            row.orientation = .horizontal
             row.alignment = .centerY
             row.spacing = 10
             row.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+            row.setViews([icon, details], in: .leading)
+            row.setViews([controls], in: .trailing)
             row.style(cornerRadius: 14)
             row.toolTip = entry.detail
             rows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -28).isActive = true
+            row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -horizontalInsets).isActive = true
         }
+    }
+
+    private func outputAvailable(_ entry: ExportHistory.Entry) -> Bool {
+        entry.status == .completed && FileManager.default.isReadableFile(atPath: entry.output.path)
+    }
+
+    private func availableActions(for entry: ExportHistory.Entry, hasOutput: Bool) -> (inline: [Action], more: [Action]) {
+        if hasOutput { return ([.open, .reveal], [.copy, .openOriginal]) }
+        if entry.status == .exporting { return ([.cancel], [.openOriginal]) }
+        if entry.status != .completed, history.canRetry(entry.id) { return ([.retry], [.openOriginal]) }
+        return ([.openOriginal], [])
+    }
+
+    private func actionButton(_ action: Action, for entry: ExportHistory.Entry) -> NSButton {
+        let button = NSButton(title: action.title, target: self, action: #selector(performButtonAction(_:)))
+        if action == .reveal, let image = NSImage(systemSymbolName: "folder", accessibilityDescription: action.title) {
+            button.image = image
+            button.imagePosition = .imageOnly
+        }
+        button.controlSize = .small
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
+        button.tag = action.rawValue
+        button.toolTip = action.title
+        button.setAccessibilityLabel("\(action.title) \(entry.output.lastPathComponent)")
+        return button
     }
 
     @objc private func showActions(_ button: NSButton) {
-        guard let id = button.identifier.flatMap({ UUID(uuidString: $0.rawValue) }),
-              let entry = history.entries.first(where: { $0.id == id }) else { return }
+        guard let entry = entry(for: button) else { return }
+        let actions = availableActions(for: entry, hasOutput: outputAvailable(entry)).more
+        guard !actions.isEmpty else { reload(); return }
         let menu = NSMenu()
-        func action(_ title: String, _ selector: Selector) {
-            let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+        for action in actions {
+            let item = NSMenuItem(title: action.title, action: #selector(performMenuAction(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = id
+            item.tag = action.rawValue
+            item.representedObject = entry.id
             menu.addItem(item)
         }
-        if entry.status == .exporting { action("Cancel Export", #selector(cancel(_:))) }
-        if entry.status != .completed && entry.status != .exporting && history.canRetry(id) {
-            action("Retry…", #selector(retry(_:)))
-        }
-        if entry.status == .completed, FileManager.default.isReadableFile(atPath: entry.output.path) {
-            action("Open", #selector(open(_:)))
-            action("Copy File", #selector(copy(_:)))
-            action("Show in Finder", #selector(reveal(_:)))
-        }
-        action("Open Original", #selector(openOriginal(_:)))
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
     }
 
-    private func entry(_ sender: NSMenuItem) -> ExportHistory.Entry? {
-        sender.representedObject.flatMap { $0 as? UUID }
-            .flatMap { id in history.entries.first { $0.id == id } }
+    private func entry(for button: NSButton) -> ExportHistory.Entry? {
+        guard let id = button.identifier.flatMap({ UUID(uuidString: $0.rawValue) }) else { return nil }
+        return history.entries.first { $0.id == id }
     }
 
-    @objc private func cancel(_ sender: NSMenuItem) { if let entry = entry(sender) { history.cancel(entry.id) } }
-    @objc private func retry(_ sender: NSMenuItem) { if let entry = entry(sender) { history.retry(entry.id) } }
-    @objc private func open(_ sender: NSMenuItem) { if let entry = entry(sender) { NSWorkspace.shared.open(entry.output) } }
-    @objc private func reveal(_ sender: NSMenuItem) {
-        if let entry = entry(sender) { NSWorkspace.shared.activateFileViewerSelecting([entry.output]) }
+    @objc private func performButtonAction(_ button: NSButton) {
+        guard let entry = entry(for: button), let action = Action(rawValue: button.tag) else { return }
+        perform(action, for: entry)
     }
-    @objc private func copy(_ sender: NSMenuItem) {
-        guard let entry = entry(sender) else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        _ = pasteboard.writeObjects([entry.output as NSURL])
+
+    @objc private func performMenuAction(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? UUID, let entry = history.entries.first(where: { $0.id == id }),
+              let action = Action(rawValue: item.tag) else { return }
+        perform(action, for: entry)
     }
-    @objc private func openOriginal(_ sender: NSMenuItem) {
-        if let entry = entry(sender) { Recorder.shared.openOriginal(entry.source) }
+
+    private func perform(_ action: Action, for entry: ExportHistory.Entry) {
+        let actions = availableActions(for: entry, hasOutput: outputAvailable(entry))
+        guard actions.inline.contains(action) || actions.more.contains(action) else {
+            reload()
+            status.stringValue = "This action is no longer available."
+            status.isHidden = false
+            return
+        }
+        switch action {
+        case .open: NSWorkspace.shared.open(entry.output)
+        case .reveal: NSWorkspace.shared.activateFileViewerSelecting([entry.output])
+        case .copy:
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            _ = pasteboard.writeObjects([entry.output as NSURL])
+        case .openOriginal: Recorder.shared.openOriginal(entry.source)
+        case .cancel: history.cancel(entry.id)
+        case .retry: history.retry(entry.id)
+        }
     }
 }
 

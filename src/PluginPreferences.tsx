@@ -9,7 +9,7 @@ type RecordService = { id: string; title: string; enabled: boolean };
 type InstalledPlugin = Plugin & { hasConfig: boolean; services: RecordService[] };
 type Snapshot = { installed: InstalledPlugin[]; issue?: string };
 type Request =
-  | { action: "snapshot" | "discover" | "importFolder" }
+  | { action: "snapshot" | "cachedCatalog" | "discover" | "importFolder" }
   | { action: "configure" | "install" | "remove"; name: string }
   | { action: "save"; name: string; json: string }
   | { action: "recordService"; id: string; enabled: boolean }
@@ -32,14 +32,14 @@ const displayName = (name: string) => name.replace(/^kap-/, "");
 export default function PluginPreferences({ active, navigation }: { active: boolean; navigation?: PluginNavigation }) {
   const [view, setView] = useState<"discover" | "installed">("discover");
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  const [registry, setRegistry] = useState<Plugin[]>([]);
+  const [registry, setRegistry] = useState<Plugin[]>();
   const [catalogError, setCatalogError] = useState("");
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [status, setStatus] = useState<{ text: string; error?: boolean }>();
   const [busy, setBusy] = useState("");
   const [page, setPage] = useState<Page>();
   const [packageName, setPackageName] = useState("");
-  const catalogRequested = useRef(false);
+  const catalogRequestInFlight = useRef(false);
   const snapshotRequest = useRef(0);
 
   const reloadInstalled = useCallback(async () => {
@@ -65,17 +65,34 @@ export default function PluginPreferences({ active, navigation }: { active: bool
   }, [active, reloadInstalled]);
 
   const refreshCatalog = useCallback(async () => {
-    catalogRequested.current = true;
+    if (catalogRequestInFlight.current) return;
+    catalogRequestInFlight.current = true;
     setLoadingCatalog(true);
     setCatalogError("");
+    const cached = await requestPlugin<Plugin[] | null>({ action: "cachedCatalog" }).catch(() => null);
+    if (cached !== null) setRegistry(cached);
     try { setRegistry(await requestPlugin<Plugin[]>({ action: "discover" })); }
     catch (error) { setCatalogError(String(error)); }
-    finally { setLoadingCatalog(false); }
+    finally {
+      catalogRequestInFlight.current = false;
+      setLoadingCatalog(false);
+    }
   }, []);
 
+  const browsingCatalog = active && view === "discover" && !page;
   useEffect(() => {
-    if (active && view === "discover" && !catalogRequested.current) void refreshCatalog();
-  }, [active, view, refreshCatalog]);
+    if (browsingCatalog) void refreshCatalog();
+  }, [browsingCatalog, navigation, refreshCatalog]);
+
+  useEffect(() => {
+    if (!browsingCatalog) return;
+    let mounted = true;
+    const subscription = listen("preferences-shown", () => { if (mounted) void refreshCatalog(); });
+    return () => {
+      mounted = false;
+      void subscription.then((unlisten) => unlisten()).catch(() => {});
+    };
+  }, [browsingCatalog, refreshCatalog]);
 
   useEffect(() => {
     if (navigation?.message) setStatus({ text: navigation.message, error: true });
@@ -124,8 +141,9 @@ export default function PluginPreferences({ active, navigation }: { active: bool
 
   const installed = snapshot?.installed ?? [];
   const installedByName = new Map(installed.map((plugin) => [plugin.name, plugin]));
-  const registryByName = new Map(registry.map((plugin) => [plugin.name, plugin]));
-  const rows = (view === "installed" ? installed : [...installed, ...registry.filter((plugin) => !installedByName.has(plugin.name))])
+  const available = registry ?? [];
+  const registryByName = new Map(available.map((plugin) => [plugin.name, plugin]));
+  const rows = (view === "installed" ? installed : [...installed, ...available.filter((plugin) => !installedByName.has(plugin.name))])
     .slice().sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true }));
   const allowChanges = Boolean(snapshot && !snapshot.issue && !busy);
   const error = snapshot?.issue ?? (status?.error ? status.text : "");
@@ -139,9 +157,13 @@ export default function PluginPreferences({ active, navigation }: { active: bool
           <button className="segment" aria-pressed={view === "discover"} onClick={() => setView("discover")}>Discover</button>
           <button className="segment" aria-pressed={view === "installed"} onClick={() => setView("installed")}>Installed</button>
         </div>
-        {view === "discover" && <button disabled={loadingCatalog} onClick={() => void refreshCatalog()}>Refresh</button>}
+        {view === "discover" && <button disabled={loadingCatalog} onClick={() => void refreshCatalog()}>
+          {loadingCatalog ? "Refreshing…" : "Refresh"}
+        </button>}
       </div>
-      {view === "discover" && catalogError && <p role="alert">{catalogError}</p>}
+      {view === "discover" && catalogError && (registry !== undefined
+        ? <p className="option-note" role="status">Could not refresh. Showing the saved plugin list.</p>
+        : <p role="alert">{catalogError}</p>)}
       <ul className="plugin-list settings-card" aria-label={view === "discover" ? "Discover plugins" : "Installed plugins"}>
         {rows.map((row) => {
           const local = installedByName.get(row.name);
@@ -174,7 +196,8 @@ export default function PluginPreferences({ active, navigation }: { active: bool
         {rows.length === 0 && <li className="plugin-empty">
           {view === "installed" && snapshot ? <>
             <strong>No Plugins Installed</strong><button onClick={() => setView("discover")}>Browse Plugins</button>
-          </> : <strong>{!snapshot || loadingCatalog ? "Loading Plugins…" : catalogError ? "Could Not Load Plugins" : "No Plugins Found"}</strong>}
+          </> : <strong>{registry === undefined && catalogError ? "Could Not Load Plugins" :
+            !snapshot || registry === undefined ? "Loading Plugins…" : "No Plugins Found"}</strong>}
         </li>}
       </ul>
       <div className="plugin-actions plugin-list-actions">

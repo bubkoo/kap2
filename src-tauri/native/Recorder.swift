@@ -76,6 +76,12 @@ func kap2CanQuit() -> Bool {
     Recorder.shared.canQuit()
 }
 
+@_cdecl("kap2_reopen_editor")
+@MainActor
+func kap2ReopenEditor() -> Bool {
+    Recorder.shared.reopenEditor()
+}
+
 @MainActor
 final class Recorder {
     static let shared = Recorder()
@@ -165,26 +171,33 @@ final class Recorder {
         }
         guard !Task.isCancelled, !recovery.isSaving else { return }
         let initial = recent.target?.resolve(in: content, requireSameTitle: true)
-        let picker = RegionPicker(initial: initial, recentAreas: recent.availableAreas(in: content)) { [weak self] region in
-            guard let self else { return }
+        let picker = RegionPicker(initial: initial, recentAreas: recent.availableAreas(in: content)) { [weak self] region, overlay in
+            guard let self else { overlay?.close(); return }
             self.picker = nil
             guard let region else { self.publishState(); return }
             guard let target = CaptureTarget(selection: region, in: content) else {
+                overlay?.close()
                 self.publishState()
                 self.showAlert("Recording target unavailable", detail: "Please select an available display or window.")
                 return
             }
-            self.confirmCapture(target)
+            self.confirmCapture(target, overlay: overlay)
         }
         self.picker = picker
         NSApp.activate(ignoringOtherApps: true)
         picker.show()
     }
 
-    private func confirmCapture(_ target: CaptureTarget) {
+    private func confirmCapture(_ target: CaptureTarget, overlay: RecordingSelectionOverlay?) {
         committingSelection = true
         preparation = Task {
-            defer { preparation = nil; committingSelection = false; publishState() }
+            var pendingOverlay = overlay
+            defer {
+                pendingOverlay?.close()
+                preparation = nil
+                committingSelection = false
+                publishState()
+            }
             var audio = AudioSources(rawValue: kap2AudioPreferences())
             if audio.contains(.microphone) {
                 let granted = await Self.authorize(.audio)
@@ -196,7 +209,8 @@ final class Recorder {
                 }
             }
             guard !Task.isCancelled, !recovery.isSaving else { return }
-            start(.screen(target, audio))
+            start(.screen(target, audio), overlay: pendingOverlay)
+            pendingOverlay = nil
         }
         publishState()
     }
@@ -228,15 +242,21 @@ final class Recorder {
         return status == .notDetermined ? await AVCaptureDevice.requestAccess(for: type) : status == .authorized
     }
 
-    private func start(_ source: RecordingSource) {
+    private func start(_ source: RecordingSource, overlay: RecordingSelectionOverlay? = nil) {
         let id = UUID()
         let date = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
             .replacingOccurrences(of: ":", with: "-")
         let name = "Kap2-\(date)-\(id.uuidString.prefix(8)).mp4"
         let directory = recordingsDirectory
         do { try recovery.create(id: id, destination: directory.appending(path: name), capturing: true) }
-        catch { showAlert("Could not protect recording", detail: error.localizedDescription); publishState(); return }
+        catch {
+            overlay?.close()
+            showAlert("Could not protect recording", detail: error.localizedDescription)
+            publishState()
+            return
+        }
         let session = Session(id: id, source: source)
+        session.overlay = overlay
         self.session = session
         startSegment(session)
     }
@@ -350,10 +370,9 @@ final class Recorder {
         let requestedFPS = min(60, max(1, options["fps"] as? Double ?? 30))
         config.minimumFrameInterval = CMTime(seconds: 1 / requestedFPS, preferredTimescale: 60_000)
         config.showsCursor = options["showCursor"] as? Bool ?? true
-        if options["highlightClicks"] as? Bool == true {
-            config.pixelFormat = kCVPixelFormatType_32BGRA
-            config.showMouseClicks = true
-        }
+        config.showMouseClicks = options["highlightClicks"] as? Bool == true
+        config.pixelFormat = config.showMouseClicks ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        config.queueDepth = max(5, config.queueDepth)
         config.capturesAudio = audio.contains(.system)
         config.captureMicrophone = audio.contains(.microphone)
         if config.captureMicrophone, let id = options["audioDeviceId"] as? String,
@@ -362,21 +381,37 @@ final class Recorder {
         }
         config.excludesCurrentProcessAudio = true
 
-        let configuration = SCRecordingOutputConfiguration()
-        if session.phase == .starting { try recovery.setCaptureFrameRate(Int(requestedFPS.rounded()), for: session.id) }
+        if session.phase == .starting {
+            session.frameRate = VideoTimecode.nominalRate(requestedFPS)
+            try recovery.setCaptureFrameRate(session.frameRate, for: session.id)
+        }
         let url = try recovery.beginPart(session.id)
-        configuration.outputURL = url
-        configuration.outputFileType = .mp4
-        configuration.videoCodecType = options["videoCodec"] as? String == "hevc"
-            && configuration.availableVideoCodecTypes.contains(.hevc) ? .hevc : .h264
-        let delegate = CaptureDelegate(sessionID: session.id, segmentID: segment.id)
+        let sessionID = session.id
+        let segmentID = segment.id
+        let writer = try ScreenRecordingWriter(url: url, width: config.width, height: config.height,
+            frameDuration: config.minimumFrameInterval, prefersHEVC: options["videoCodec"] as? String == "hevc",
+            systemAudio: config.capturesAudio, microphone: config.captureMicrophone) { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .started: outputStarted(sessionID, segmentID)
+            case let .finished(error):
+                if let error { captureFailed(sessionID, segmentID, error) }
+                else { outputFinished(sessionID, segmentID) }
+            }
+        }
+        let delegate = CaptureDelegate(sessionID: sessionID, segmentID: segmentID)
         let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
-        let output = SCRecordingOutput(configuration: configuration, delegate: delegate)
-        try stream.addRecordingOutput(output)
+        try writer.attach(to: stream)
+        try await writer.prepare()
+        guard self.session === session, session.segment === segment, !session.isClosing else {
+            writer.cancelBeforeCapture()
+            return
+        }
 
+        if let rect { session.overlay?.update(area: rect) }
         segment.stream = stream
         segment.delegate = delegate
-        segment.output = output
+        segment.writer = writer
         segment.url = url
         segment.completion.outputPending = true
         do {
@@ -384,11 +419,7 @@ final class Recorder {
         } catch {
             guard self.session === session, session.segment === segment else { return }
             segment.startReturned = true
-            // A failed start without a writer start leaves an unconfirmed file, if any.
-            if !segment.outputStarted {
-                segment.completion.streamStopped = true
-                segment.completion.outputPending = false
-            }
+            completeStoppedStream(session, segment: segment)
             throw error
         }
         guard self.session === session, session.segment === segment else { return }
@@ -405,7 +436,7 @@ final class Recorder {
         let capture = MediaCapture { [weak self] event in
             guard let self else { return }
             switch event {
-            case .started: outputStarted(sessionID, segmentID)
+            case let .started(frameRate): outputStarted(sessionID, segmentID, frameRate: frameRate)
             case let .finished(usable, error):
                 guard let (_, segment) = current(sessionID, segmentID) else { return }
                 segment.completion.streamStopped = true
@@ -424,8 +455,7 @@ final class Recorder {
         switch session.phase {
         case .recording:
             guard let segment = session.segment, transition(session, to: .pausing) else { return }
-            // Finalize one stream/output pair per segment. Removing just the output
-            // from a live stream can leave the system writer running indefinitely.
+            // Close the current file before pausing so its frames survive an interruption.
             watchTransition(session, segment: segment)
             requestStop(session, segment: segment)
         case .paused:
@@ -472,13 +502,16 @@ final class Recorder {
         }
         guard let stream = segment.stream, !segment.stopIssued, segment.startReturned || segment.outputStarted else { return }
         segment.stopIssued = true
+        if let clock = stream.synchronizationClock {
+            let time = CMClockGetTime(clock)
+            if time.isNumeric { segment.endTime = time }
+        }
         captureLog.info("capture-stop-request phase=\(session.phase.rawValue, privacy: .public)")
         Task {
             do {
                 try await stream.stopCapture()
                 guard self.session === session, session.segment === segment else { return }
-                segment.completion.streamStopped = true
-                finishSegment(session, segment: segment)
+                completeStoppedStream(session, segment: segment)
             } catch {
                 guard self.session === session, session.segment === segment,
                       !segment.completion.streamStopped else { return }
@@ -492,6 +525,13 @@ final class Recorder {
                 fail(session, error)
             }
         }
+    }
+
+    private func completeStoppedStream(_ session: Session, segment: CaptureSegment) {
+        guard !segment.completion.streamStopped else { return }
+        segment.completion.streamStopped = true
+        segment.writer?.finish(at: segment.endTime)
+        finishSegment(session, segment: segment)
     }
 
     private func watchTransition(_ session: Session, segment: CaptureSegment?) {
@@ -522,9 +562,10 @@ final class Recorder {
         return (session, segment)
     }
 
-    func outputStarted(_ sessionID: UUID, _ segmentID: UUID) {
+    func outputStarted(_ sessionID: UUID, _ segmentID: UUID, frameRate: Int? = nil) {
         guard let (session, segment) = current(sessionID, segmentID),
               segment.completion.outputPending else { return }
+        if session.phase == .starting, let frameRate { session.frameRate = frameRate }
         segment.outputStarted = true
         if session.isClosing {
             requestStop(session, segment: segment)
@@ -552,13 +593,13 @@ final class Recorder {
 
     func streamStopped(_ sessionID: UUID, _ segmentID: UUID, _ error: any Error) {
         guard let (session, segment) = current(sessionID, segmentID) else { return }
-        segment.completion.streamStopped = true
+        guard !segment.completion.streamStopped else { return }
         let failure = error as NSError
         captureLog.info("stream-ended phase=\(session.phase.rawValue, privacy: .public) code=\(failure.code)")
+        completeStoppedStream(session, segment: segment)
         if failure.domain == SCStreamErrorDomain,
            [SCStreamError.Code.userStopped.rawValue, SCStreamError.Code.systemStoppedStream.rawValue].contains(failure.code) {
-            if session.isClosing { finishSegment(session, segment: segment) }
-            else { beginStopping(session) }
+            if !session.isClosing { beginStopping(session) }
         } else { fail(session, error) }
     }
 
@@ -616,6 +657,7 @@ final class Recorder {
         guard self.session === session else { return }
         if session.phase != .failed {
             session.phase = .failed
+            session.hideOverlay()
             quitWhenSaved = false
             discardHistoryOnQuit = false
             recovery.report(session.id, "Recording needs attention. All segment files are kept. " + error.localizedDescription)
@@ -633,6 +675,7 @@ final class Recorder {
     }
 
     private func release(_ session: Session, stopPlugins: Bool = true) {
+        session.hideOverlay()
         session.watchdog?.cancel()
         if session.segment == nil { session.startTask?.cancel() }
         if stopPlugins { stopPluginHooks(session) }
@@ -696,6 +739,7 @@ final class Recorder {
 
     private func transition(_ session: Session, to phase: RecoveryRecording.Phase) -> Bool {
         session.phase = phase
+        if phase == .stopping { session.hideOverlay() }
         session.delayed = false
         do {
             try recovery.setPhase(session.id, phase)
@@ -756,7 +800,7 @@ final class Recorder {
     private func addToHistory(_ url: URL, recording id: UUID) {
         let library = RecordingLibrary.shared
         do {
-            try library.register(url)
+            try library.register(url, frameRate: recovery.records[id]?.captureFrameRate)
             try library.flush()
             try recovery.acknowledgeHistory(id)
         } catch {
@@ -789,7 +833,7 @@ final class Recorder {
     private func confirmRecoveryQuit() -> Bool {
         let alert = NSAlert()
         alert.messageText = "Quit and recover later?"
-        alert.informativeText = "Completed segments are protected and will appear in Recording Recovery next time. An unfinished segment may be unusable. If macOS is still recording, stop it using the purple recording control in the menu bar."
+        alert.informativeText = "Completed segments are protected and will appear in Recording Recovery next time. An unfinished segment may be unusable."
         alert.addButton(withTitle: "Keep Waiting")
         alert.addButton(withTitle: "Quit and Recover Later")
         return alert.runModal() == .alertSecondButtonReturn
@@ -805,6 +849,16 @@ final class Recorder {
     func importRecordings(_ urls: [URL]) { history.importFiles(urls) }
     func chooseVideo() { history.chooseFiles() }
     func openOriginal(_ url: URL) { editor.showRecording(url) }
+
+    func reopenEditor() -> Bool {
+        guard NSApp.activationPolicy() == .regular, let window = editor.window,
+              window.isMiniaturized else { return false }
+        window.deminiaturize(nil)
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
     func quit() { requestExit?() }
 
     func resumeScreenPermissionRequest() {
@@ -823,7 +877,11 @@ final class Recorder {
         else if let mediaPicker { mediaPicker.close() }
         else if !committingSelection { cancelPreparation() }
     }
-    var recordedDuration: Duration { session?.elapsed ?? .zero }
+    var recordedTimecode: String {
+        let elapsed = (session?.elapsed ?? .zero).components
+        let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        return VideoTimecode.format(seconds, frameRate: session?.frameRate ?? VideoTimecode.defaultFrameRate)
+    }
 
     func openRecordings() {
         do {
@@ -905,8 +963,10 @@ private enum RecordingSource {
 private final class Session {
     let id: UUID
     let source: RecordingSource
+    var frameRate = VideoTimecode.defaultFrameRate
     var pixelSize: (Int, Int)?
     var segment: CaptureSegment?
+    var overlay: RecordingSelectionOverlay?
     var watchdog: Task<Void, Never>?
     var startTask: Task<Void, Never>?
     var pluginTask: Task<Void, Never>?
@@ -929,6 +989,11 @@ private final class Session {
 
     var isClosing: Bool { phase == .pausing || phase == .stopping || phase == .failed }
 
+    func hideOverlay() {
+        overlay?.close()
+        overlay = nil
+    }
+
     init(id: UUID, source: RecordingSource) {
         self.id = id
         self.source = source
@@ -941,34 +1006,23 @@ private final class CaptureSegment {
     var stream: SCStream?
     var media: MediaCapture?
     // Keep both objects alive until the stream and writer finish independently.
-    var output: SCRecordingOutput?
+    var writer: ScreenRecordingWriter?
     var delegate: CaptureDelegate?
     var url: URL?
     var completion = CaptureCompletion()
     var startReturned = false
     var outputStarted = false
     var stopIssued = false
+    var endTime: CMTime?
 }
 
-private final class CaptureDelegate: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
+private final class CaptureDelegate: NSObject, SCStreamDelegate {
     private let sessionID: UUID
     private let segmentID: UUID
 
     init(sessionID: UUID, segmentID: UUID) {
         self.sessionID = sessionID
         self.segmentID = segmentID
-    }
-
-    func recordingOutputDidStartRecording(_ recordingOutput: SCRecordingOutput) {
-        Task { @MainActor [sessionID, segmentID] in Recorder.shared.outputStarted(sessionID, segmentID) }
-    }
-
-    func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
-        Task { @MainActor [sessionID, segmentID] in Recorder.shared.outputFinished(sessionID, segmentID) }
-    }
-
-    func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: any Error) {
-        Task { @MainActor [sessionID, segmentID] in Recorder.shared.captureFailed(sessionID, segmentID, error) }
     }
 
     func stream(_ stream: SCStream, didStopWithError error: any Error) {

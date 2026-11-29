@@ -43,7 +43,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     var showPreferences: (() -> Void)?
     private enum Action: Int {
         case prepare, camera, device, pause, stop, preferences, systemAudio, microphoneOff, microphoneDevice, openVideo,
-             history, recovery, folder, plugins, toggleRecordPlugin, exportHistory, quit
+             history, recovery, folder, plugins, toggleRecordPlugin, about, exportHistory, feedback, quit
     }
 
     private override init() {
@@ -176,8 +176,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         switch status {
         case .recording, .paused:
-            let seconds = max(0, Recorder.shared.recordedDuration.components.seconds)
-            let duration = Duration.seconds(seconds).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond))
+            let duration = Recorder.shared.recordedTimecode
             let timing = NSMenuItem(title: status == .recording ? "Recording · \(duration)" : "Paused · \(duration)",
                                     action: nil, keyEquivalent: "")
             timing.isEnabled = false
@@ -213,9 +212,22 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     }
 
     private func addOptions(to menu: NSMenu, applicationMenu: Bool) {
+        let audio = kap2AudioPreferences()
+        let system = item("System Audio", .systemAudio)
+        system.state = audio & 1 == 0 ? .off : .on
+        menu.addItem(system)
+        menu.addItem(microphoneMenu(enabled: audio & 2 != 0))
+
+        menu.addItem(.separator())
+        if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
+        menu.addItem(item("Recording History", .history))
+        menu.addItem(item("Export History", .exportHistory))
+        menu.addItem(item("Recording Recovery", .recovery))
+        menu.addItem(item("Open Recordings Folder", .folder))
+
+        menu.addItem(.separator())
         if !applicationMenu {
             menu.addItem(item("Preferences…", .preferences, key: ","))
-            menu.addItem(.separator())
         }
         let plugins = KapPlugins.shared
         let services = plugins.services(.record)
@@ -236,17 +248,10 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             pluginsItem.submenu = choices
             menu.addItem(pluginsItem)
         }
-        let audio = kap2AudioPreferences()
-        let system = item("System Audio", .systemAudio)
-        system.state = audio & 1 == 0 ? .off : .on
-        menu.addItem(system)
-        menu.addItem(microphoneMenu(enabled: audio & 2 != 0))
+
         menu.addItem(.separator())
-        if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
-        menu.addItem(item("Export History", .exportHistory))
-        menu.addItem(item("Recording History", .history))
-        menu.addItem(item("Recording Recovery", .recovery))
-        menu.addItem(item("Open Recordings Folder", .folder))
+        if !applicationMenu { menu.addItem(item("About Kap2", .about)) }
+        menu.addItem(item("Send Feedback…", .feedback))
     }
 
     private func microphoneMenu(enabled: Bool) -> NSMenuItem {
@@ -323,9 +328,16 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             case .toggleRecordPlugin:
                 guard let service = KapPlugins.shared.service(value, kind: .record) else { return }
                 KapPluginPreferences.shared.toggleFromMenu(service)
+            case .about:
+                recorder.dismissPicker()
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Kap2"])
             case .exportHistory:
                 recorder.dismissPicker()
                 ExportHistoryWindow.shared.present()
+            case .feedback:
+                recorder.dismissPicker()
+                if let url = URL(string: "https://github.com/bubkoo/kap2/issues/new") { NSWorkspace.shared.open(url) }
             case .quit: recorder.quit()
             }
         }

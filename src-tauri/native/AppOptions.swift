@@ -9,7 +9,7 @@ final class AppOptions: NSObject {
     static let changed = Notification.Name("Kap2AppOptionsChanged")
 
     private enum Key: String {
-        case showCursor, highlightClicks, captureFPS, microphoneID, loopExports, lossyGIF
+        case showCursor, highlightClicks, captureFPS, microphoneID, loopPlayback, loopExports, lossyGIF
         case shortcutsEnabled, shortcut, exportFolderPath, exportFolderBookmark
     }
 
@@ -42,7 +42,7 @@ final class AppOptions: NSObject {
         super.init()
         defaults.register(defaults: [
             Key.showCursor.rawValue: true, Key.captureFPS.rawValue: 30,
-            Key.loopExports.rawValue: true, Key.shortcutsEnabled.rawValue: true
+            Key.loopPlayback.rawValue: true, Key.loopExports.rawValue: true, Key.shortcutsEnabled.rawValue: true
         ])
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(refreshDevices), name: AVCaptureDevice.wasConnectedNotification, object: nil)
@@ -54,6 +54,10 @@ final class AppOptions: NSObject {
     var highlightClicks: Bool { showCursor && defaults.bool(forKey: Key.highlightClicks.rawValue) }
     var captureFPS: Int { defaults.integer(forKey: Key.captureFPS.rawValue) == 60 ? 60 : 30 }
     var microphoneID: String? { defaults.string(forKey: Key.microphoneID.rawValue) }
+    var loopPlayback: Bool {
+        get { defaults.bool(forKey: Key.loopPlayback.rawValue) }
+        set { defaults.set(newValue, forKey: Key.loopPlayback.rawValue) }
+    }
     var loopExports: Bool { defaults.bool(forKey: Key.loopExports.rawValue) }
     var lossyGIF: Bool { defaults.bool(forKey: Key.lossyGIF.rawValue) }
     var shortcutsEnabled: Bool { defaults.bool(forKey: Key.shortcutsEnabled.rawValue) }

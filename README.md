@@ -5,8 +5,8 @@ A macOS menu bar screen recorder built with Tauri 2 and Swift ScreenCaptureKit. 
 ## Record
 
 1. Click the Kap2 menu bar icon or press `⌥⇧R` to open the recording toolbar. Grant screen recording access when prompted.
-2. Area mode restores the most recent available recording area or starts with a centered selection. Drag inside the area to move it, or drag any of its eight handles to resize it, including across the opposite edge. The crop button opens size and position fields, recent areas, and aspect ratio presets. **Guides** offers **3 × 3 Grid**, **Crosshair**, and **None**. Hold Shift to constrain proportions or Option to resize from the center. Use the window button to choose a window from its preview or the full screen button to select a display. Kap2 brings the selected window forward. If the toolbar shows **Bring Window Forward**, use it to grant Accessibility access and retry.
-3. Click the red **Record** button or press Return to start. Press Esc to cancel the selection.
+2. Area mode restores the most recent available recording area or starts with a centered selection. Drag inside the area to move it, or drag any of its eight handles to resize it, including across the opposite edge. The crop button opens size and position fields, recent areas, and aspect ratio presets. **Guides** offers **3 × 3 Grid**, **Crosshair**, and **None**. Hold Shift to constrain proportions or Option to resize from the center. Use the window button to choose a window from its preview or the full screen button to select a display. Kap2 brings the selected window forward. If macOS requests Accessibility access, grant it in System Settings and return to Kap2 to bring the selected window forward.
+3. Click the red **Record** button or press Return to start. Press Esc to cancel the current step. It closes the window picker, discards an unfinished size or position edit, reverts an active area drag, or collapses **Area Options**. Press Esc from the recording toolbar to close the selection.
 4. During recording the Kap2 menu bar icon has a pulsing red center, or a steady dot when Reduce Motion is on. Click it to stop or Option-click to pause. When paused, click it to resume. The right-click menu shows elapsed time and recording controls. The global shortcut stops an active or paused recording. macOS also displays a system stop control during screen recording.
 5. The icon shows a saving state. The recording is saved in `~/Movies/Kap2` and opens in the editor.
 
@@ -28,9 +28,9 @@ Use the **Export** preferences to set the default save folder, animation looping
 
 AV1, WebM and APNG use FFmpeg with SVT-AV1, VP9 and APNG encoders. Kap2 checks the bundled tools directory, PATH and the usual Homebrew locations.
 
-Open **Recording History** from Preferences or the menu bar to browse thumbnails, durations and dates. Click **Edit** to reopen a recording. Time trim, export format and GIF settings are saved separately for each video and restored after restarting Kap2. Existing MP4 recordings in `~/Movies/Kap2` are discovered automatically.
+Open **Recording History** from the menu bar or Preferences to browse thumbnails, durations and dates. Click **Edit** to reopen a recording. Time trim, mute and export settings are saved separately for each video and restored after restarting Kap2. Existing MP4 recordings in `~/Movies/Kap2` are discovered automatically.
 
-Choose **Open Video…** from the menu bar or drop an MP4 from Finder onto the menu bar icon, Preferences, history window or editor to add it to history and open it. Imported videos stay in their original location; keep the source files available. Kap2 stores file bookmarks to follow moves when macOS can resolve them, and reports unavailable or unreadable files without discarding saved edits.
+Choose **Open Video…** from the menu bar, or drop an MP4, MOV or M4V from Finder onto the menu bar icon, Preferences, history window or editor. Imported videos stay in their original location. Kap2 stores file bookmarks to follow moves when macOS can resolve them, and reports unavailable or unreadable files without discarding saved edits.
 
 History and editing settings are stored in `~/Library/Application Support/Kap2/history.json`. A detected source-file replacement resets its previous editing settings. An unreadable settings file is preserved and reported instead of silently overwritten.
 
@@ -46,9 +46,9 @@ Kap2 implements the [Kap service interface](https://github.com/wulkano/kap/blob/
 
 Open **Recording Recovery** from Preferences or the menu bar. Kap2 also opens it on launch when an interrupted recording or failed save needs attention. Click **Recover** to join readable completed segments, **Retry Save** after a failure, or **Save As…** to choose another MP4 location. Successful recovery opens the editor and adds the result to history.
 
-Session journals and segments are stored in `~/Movies/Kap2/.recovery`. A segment becomes recoverable only after ScreenCaptureKit reports that it finished writing. Unfinished, missing or damaged segments are excluded and reported. An unfinished tail can be unusable; Kap2 keeps it unchanged. Completed inputs are cleaned up only after the resulting video has been published and its completion recorded. Existing destination files are never overwritten.
+Session journals and segments are stored in `~/Movies/Kap2/.recovery`. A segment becomes recoverable after its writer finishes. Unfinished, missing or damaged segments are excluded and reported. An unfinished tail can be unusable. Kap2 keeps it unchanged. Completed inputs are cleaned up only after the resulting video has been published and its completion recorded. Existing destination files are never overwritten.
 
-Kap2 opens Recording Recovery when starting, pausing or stopping takes longer than 15 seconds. It keeps waiting for macOS to finish writing. Saving shows a delay message after 30 seconds without progress. **Cancel Save** allows another attempt once the save task settles. **Quit and Recover Later** keeps completed segments for the next launch. If macOS continues recording, use its purple recording control to stop it.
+Kap2 opens Recording Recovery when starting, pausing or stopping takes longer than 15 seconds. It keeps waiting for the capture and writer to finish. Saving shows a delay message after 30 seconds without progress. **Cancel Save** allows another attempt once the save task settles. **Quit and Recover Later** keeps completed segments for the next launch.
 
 ## Develop
 

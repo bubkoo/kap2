@@ -11,7 +11,7 @@ struct MediaCaptureTarget: Sendable {
 // AVCaptureSession and its output are only configured and stopped on this queue.
 final class MediaCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
     enum Event: Sendable {
-        case started
+        case started(frameRate: Int)
         case finished(usable: Bool, error: (any Error)?)
     }
 
@@ -116,7 +116,10 @@ final class MediaCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @unche
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
         queue.async {
             guard !self.finished else { return }
-            self.emit(.started)
+            let video = self.session?.inputs.compactMap { ($0 as? AVCaptureDeviceInput)?.device }
+                .first { $0.hasMediaType(.video) || $0.hasMediaType(.muxed) }
+            let frameDuration = video?.activeVideoMinFrameDuration.seconds ?? .nan
+            self.emit(.started(frameRate: VideoTimecode.nominalRate(1 / frameDuration)))
             if self.stopRequested { self.stopOutput() }
         }
     }

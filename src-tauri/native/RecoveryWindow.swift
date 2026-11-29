@@ -2,7 +2,7 @@ import AppKit
 import UniformTypeIdentifiers
 
 @MainActor
-private final class RecoveryList: NSStackView {
+private final class RecoveryDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
@@ -12,11 +12,12 @@ final class RecoveryWindow: NSWindowController {
     private let onOpen: (URL) -> Void
     private let onStop: () -> Void
     private let onQuit: () -> Void
-    private let list = RecoveryList(frame: CGRect(x: 0, y: 0, width: 680, height: 1))
+    private let list = NSStackView()
     private let scroll = NSScrollView()
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let quit = NSButton()
     private var localIssue: String?
+    private static let actionWidth: CGFloat = 120
 
     init(recovery: RecordingRecovery, onOpen: @escaping (URL) -> Void,
          onStop: @escaping () -> Void, onQuit: @escaping () -> Void) {
@@ -27,7 +28,7 @@ final class RecoveryWindow: NSWindowController {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "Kap2 · Recording Recovery"
+        setCenteredWindowTitle("Recording Recovery", on: window)
         window.minSize = NSSize(width: 600, height: 400)
         window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
@@ -37,12 +38,23 @@ final class RecoveryWindow: NSWindowController {
         title.font = .systemFont(ofSize: 20, weight: .semibold)
         let hint = NSTextField(wrappingLabelWithString: "Recover completed segments after an interruption. Unfinished files are kept unchanged.")
         hint.textColor = .secondaryLabelColor
+        let header = NSStackView(views: [title, hint])
+        header.orientation = .vertical
+        header.alignment = .leading
+        header.spacing = 10
+
+        let windowInset: CGFloat = 16
+        let scrollInset: CGFloat = 4
+        let listInset = windowInset - scrollInset
         list.orientation = .vertical
         list.alignment = .leading
-        list.spacing = 12
-        list.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
-        list.autoresizingMask = [.width]
-        scroll.documentView = list
+        list.spacing = 10
+        list.edgeInsets = NSEdgeInsets(top: 8, left: listInset, bottom: 8, right: listInset)
+        list.translatesAutoresizingMaskIntoConstraints = false
+        let document = RecoveryDocumentView()
+        document.addSubview(list)
+        scroll.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         footer.textColor = .secondaryLabelColor
@@ -53,25 +65,28 @@ final class RecoveryWindow: NSWindowController {
         let folder = NSButton(title: "Open Recovery Folder", target: self, action: #selector(openRoot))
         let actions = NSStackView(views: [folder, NSView(), quit])
         actions.spacing = 10
-        let content = NSStackView(views: [title, hint, scroll, footer, actions])
+        let content = NSStackView(views: [header, scroll, footer, actions])
         content.orientation = .vertical
-        content.alignment = .leading
+        content.alignment = .centerX
         content.spacing = 10
         content.translatesAutoresizingMaskIntoConstraints = false
         let root = NSView()
         root.addSubview(content)
         window.contentView = root
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            content.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
-            content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: scrollInset),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -scrollInset),
+            content.topAnchor.constraint(equalTo: root.topAnchor, constant: windowInset),
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -windowInset),
             scroll.widthAnchor.constraint(equalTo: content.widthAnchor),
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
-            hint.widthAnchor.constraint(equalTo: content.widthAnchor),
-            footer.widthAnchor.constraint(equalTo: content.widthAnchor),
-            actions.widthAnchor.constraint(equalTo: content.widthAnchor)
-        ])
+            hint.widthAnchor.constraint(equalTo: header.widthAnchor),
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            list.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            list.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            list.topAnchor.constraint(equalTo: document.topAnchor),
+            list.bottomAnchor.constraint(equalTo: document.bottomAnchor)
+        ] + [header, footer, actions].map { $0.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -2 * listInset) })
         NotificationCenter.default.addObserver(self, selector: #selector(changed),
             name: RecordingRecovery.changed, object: recovery)
     }
@@ -130,18 +145,20 @@ final class RecoveryWindow: NSWindowController {
     private func button(_ title: String, _ id: UUID, _ action: Selector) -> NSButton {
         let button = NSButton(title: title, target: self, action: action)
         button.identifier = NSUserInterfaceItemIdentifier(id.uuidString)
+        button.widthAnchor.constraint(equalToConstant: Self.actionWidth).isActive = true
         return button
     }
 
     private func reload() {
         let origin = scroll.contentView.bounds.origin
         for view in list.arrangedSubviews { list.removeArrangedSubview(view); view.removeFromSuperview() }
+        let horizontalInsets = list.edgeInsets.left + list.edgeInsets.right
         let records = recovery.pending
         if records.isEmpty {
             let empty = NSTextField(wrappingLabelWithString: "No interrupted recordings. Your completed recordings are in Recording History.")
             empty.textColor = .secondaryLabelColor
             list.addArrangedSubview(empty)
-            empty.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -16).isActive = true
+            empty.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -horizontalInsets).isActive = true
         }
         for record in records {
             let active = recovery.activeCaptureID == record.id
@@ -173,18 +190,18 @@ final class RecoveryWindow: NSWindowController {
             let counts = NSTextField(labelWithString: "\(record.completedCount) completed · \(record.unfinishedCount) unfinished")
             counts.font = .systemFont(ofSize: 11)
             counts.textColor = .secondaryLabelColor
-            var issue = record.issue ?? ""
-            if active && record.unfinishedCount > 0 && record.issue != nil {
-                issue += "\nIf macOS is still recording, use its purple recording control to stop it."
-            }
-            let detail = NSTextField(wrappingLabelWithString: issue.trimmingCharacters(in: .whitespacesAndNewlines))
-            detail.font = .systemFont(ofSize: 11)
-            detail.textColor = .secondaryLabelColor
-            let labels = NSStackView(views: [name, stateLabel, counts, detail])
+            let labels = NSStackView(views: [name, stateLabel, counts])
             labels.orientation = .vertical
             labels.alignment = .leading
             labels.spacing = 7
             labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            if let issue = record.issue?.trimmingCharacters(in: .whitespacesAndNewlines), !issue.isEmpty {
+                let detail = NSTextField(wrappingLabelWithString: issue)
+                detail.font = .systemFont(ofSize: 11)
+                detail.textColor = .secondaryLabelColor
+                labels.addArrangedSubview(detail)
+                detail.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true
+            }
             let primary = button(record.output != nil ? "Open Video" : (record.phase == .failed ? "Retry Save" : "Recover"), record.id, #selector(recover(_:)))
             primary.isEnabled = record.output != nil || (!recovery.isSaving && recovery.activeCaptureID == nil && record.completedCount > 0)
             let alternate = button("Save As…", record.id, #selector(saveAs(_:)))
@@ -194,31 +211,38 @@ final class RecoveryWindow: NSWindowController {
             let cancel = button(recovery.cancelRequested.contains(record.id) ? "Canceling…" : "Cancel Save", record.id, #selector(cancel(_:)))
             cancel.isHidden = !saving
             cancel.isEnabled = !recovery.cancelRequested.contains(record.id)
-            let stop = NSButton(title: "Stop Recording", target: self, action: #selector(stopRecording))
+            let stop = button("Stop Recording", record.id, #selector(stopRecording))
             stop.isHidden = !active || record.phase == .stopping || record.phase == .failed
             let actions = NSStackView(views: [primary, alternate, cancel, stop, button("Open Folder", record.id, #selector(openFolder(_:)))])
             actions.orientation = .vertical
             actions.alignment = .leading
             actions.spacing = 6
-            let row = Kap2SurfaceStack(views: [labels, actions])
+            let row = Kap2SurfaceStack(frame: .zero)
+            row.orientation = .horizontal
             row.spacing = 14
             row.alignment = .top
-            row.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+            row.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+            row.setViews([labels], in: .leading)
+            row.setViews([actions], in: .trailing)
             row.style(cornerRadius: 20)
             list.addArrangedSubview(row)
+            let actionColumn = Self.actionWidth + row.edgeInsets.left + row.edgeInsets.right + row.spacing
+            let verticalInsets = row.edgeInsets.top + row.edgeInsets.bottom
             NSLayoutConstraint.activate([
-                row.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -16),
-                actions.widthAnchor.constraint(equalToConstant: 110),
-                labels.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -156),
+                row.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -horizontalInsets),
+                labels.widthAnchor.constraint(equalTo: row.widthAnchor, constant: -actionColumn),
+                row.heightAnchor.constraint(greaterThanOrEqualTo: labels.heightAnchor, constant: verticalInsets),
+                row.heightAnchor.constraint(greaterThanOrEqualTo: actions.heightAnchor, constant: verticalInsets),
                 name.widthAnchor.constraint(lessThanOrEqualTo: labels.widthAnchor),
-                stateLabel.widthAnchor.constraint(equalTo: labels.widthAnchor),
-                detail.widthAnchor.constraint(equalTo: labels.widthAnchor)
+                stateLabel.widthAnchor.constraint(equalTo: labels.widthAnchor)
             ])
         }
         footer.stringValue = ([localIssue].compactMap { $0 } + recovery.loadIssues).joined(separator: "\n")
+        footer.isHidden = footer.stringValue.isEmpty
         quit.isHidden = recovery.activeCaptureID == nil && !recovery.isSaving
-        list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(1, list.fittingSize.height)))
-        scroll.contentView.scroll(to: CGPoint(x: 0, y: min(origin.y, max(0, list.frame.height - scroll.contentSize.height))))
+        window?.contentView?.layoutSubtreeIfNeeded()
+        let proposed = CGRect(origin: origin, size: scroll.contentView.bounds.size)
+        scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(proposed).origin)
         scroll.reflectScrolledClipView(scroll.contentView)
     }
 }

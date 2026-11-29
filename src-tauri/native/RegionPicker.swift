@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import ScreenCaptureKit
 
 enum CaptureRegion {
@@ -6,16 +7,19 @@ enum CaptureRegion {
     case window(SCWindow)
 }
 
+private typealias SelectionSurface = (display: CGDirectDisplayID, window: NSWindow, view: SelectionView)
+
 @MainActor
 final class RegionPicker: NSObject {
     private enum Mode { case region, window, fullscreen }
-    private var windows: [(CGDirectDisplayID, NSWindow, SelectionView)] = []
+    private var windows: [SelectionSurface] = []
     private var overlays = [CGDirectDisplayID: SelectionView]()
     private var activeDisplay: CGDirectDisplayID?
     private var areaDisplay: CGDirectDisplayID?
+    private var displayBeforeDrag: CGDirectDisplayID?
     private let initial: CaptureTarget.Source?
     private let recentAreas: [(display: CGDirectDisplayID, rect: CGRect)]
-    private let complete: (CaptureRegion?) -> Void
+    private let complete: (CaptureRegion?, RecordingSelectionOverlay?) -> Void
     private var mode = Mode.region
     private var advanced = false
     private var selectedWindow: SCWindow?
@@ -34,7 +38,7 @@ final class RegionPicker: NSObject {
     private var finished = false
 
     init(initial: CaptureTarget.Source?, recentAreas: [(display: CGDirectDisplayID, rect: CGRect)],
-         complete: @escaping (CaptureRegion?) -> Void) {
+         complete: @escaping (CaptureRegion?, RecordingSelectionOverlay?) -> Void) {
         self.initial = initial
         self.recentAreas = recentAreas
         self.complete = complete
@@ -51,14 +55,16 @@ final class RegionPicker: NSObject {
             window.setFrame(screen.frame, display: false)
             window.isOpaque = false
             window.backgroundColor = .clear
-            window.title = "Kap2 Capture Area"
+            window.title = "Capture Area"
             window.setAccessibilityLabel(window.title)
             window.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 2)
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             window.isReleasedWhenClosed = false
             let view = SelectionView(frame: CGRect(origin: .zero, size: screen.frame.size))
+            view.wantsLayer = true
+            view.onDragStarted = { [weak self] in self?.displayBeforeDrag = self?.activeDisplay }
             view.onSelection = { [weak self] in self?.selectDisplay(displayID) }
-            view.onCancel = { [weak self] in self?.finish(nil) }
+            view.onCancel = { [weak self] in self?.cancelCurrentStep() }
             window.contentView = view
             view.setAccessibilityElement(true)
             view.setAccessibilityRole(.group)
@@ -96,16 +102,16 @@ final class RegionPicker: NSObject {
             guard let self, let window = event.window, NSApp.modalWindow == nil,
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
             if let windowPicker = self.windowPicker {
-                guard window === windowPicker.window, event.keyCode == 53 else { return event }
+                guard window === windowPicker.window, event.keyCode == kVK_Escape else { return event }
                 if !event.isARepeat { windowPicker.close() }
                 return nil
             }
             guard window === self.toolbar || self.windows.contains(where: { $0.1 === window }) else { return event }
-            if event.keyCode == 53 {
-                if !event.isARepeat { self.finish(nil) }
+            if event.keyCode == kVK_Escape {
+                if !event.isARepeat { self.cancelCurrentStep() }
                 return nil
             }
-            if event.keyCode == 36 || event.keyCode == 76,
+            if event.keyCode == kVK_Return || event.keyCode == kVK_ANSI_KeypadEnter,
                self.record.isEnabled, self.toolbar?.firstResponder.flatMap({ $0 as? NSTextView })?.isFieldEditor != true {
                 self.startRecording()
                 return nil
@@ -116,7 +122,6 @@ final class RegionPicker: NSObject {
             name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appDidResignActive),
             name: NSApplication.didResignActiveNotification, object: NSApp)
-        refresh()
     }
 
     func focus() {
@@ -152,17 +157,20 @@ final class RegionPicker: NSObject {
         controls.alignment = .centerY
         controls.distribution = .fillEqually
         controls.spacing = 10
-        NSLayoutConstraint.activate(controls.arrangedSubviews.map { $0.heightAnchor.constraint(equalToConstant: 48) })
+        let controlHeight: CGFloat = 48
+        NSLayoutConstraint.activate(controls.arrangedSubviews.map { $0.heightAnchor.constraint(equalToConstant: controlHeight) })
         let bubble = Kap2SurfaceStack(views: [controls, areaControls, dimensions])
         bubble.orientation = .vertical
         bubble.alignment = .centerX
         bubble.spacing = 6
-        bubble.edgeInsets = NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
-        bubble.style(cornerRadius: 26, floating: true)
+        let inset: CGFloat = 16
+        bubble.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+        bubble.style(cornerRadius: 26, floating: true, showsBorder: false)
 
-        let panel = SelectionPanel(contentRect: CGRect(x: 0, y: 0, width: 344, height: 74),
-                                   styleMask: [.borderless], backing: .buffered, defer: false)
-        panel.title = "Kap2 Recording Toolbar"
+        let width: CGFloat = 344
+        let panel = SelectionPanel(contentRect: CGRect(x: 0, y: 0, width: width, height: controlHeight + 2 * inset),
+                                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "Recording Toolbar"
         panel.setAccessibilityLabel(panel.title)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -174,8 +182,9 @@ final class RegionPicker: NSObject {
         panel.isMovableByWindowBackground = true
         panel.contentView = bubble
         NSLayoutConstraint.activate([
-            controls.widthAnchor.constraint(equalTo: bubble.widthAnchor, constant: -32),
-            controls.heightAnchor.constraint(equalToConstant: 54),
+            bubble.widthAnchor.constraint(equalToConstant: width),
+            controls.widthAnchor.constraint(equalTo: bubble.widthAnchor, constant: -2 * inset),
+            controls.heightAnchor.constraint(equalToConstant: controlHeight),
             areaControls.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor),
             dimensions.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor)
         ])
@@ -184,6 +193,7 @@ final class RegionPicker: NSObject {
                                          y: screen.visibleFrame.minY + 35))
         }
         toolbar = panel
+        refresh()
         panel.initialFirstResponder = areaButton
         panel.makeKeyAndOrderFront(nil)
     }
@@ -397,9 +407,10 @@ final class RegionPicker: NSObject {
     }
 
     private func positionToolbar() {
-        guard let toolbar, let view = activeView, let overlay = view.window, let screen = overlay.screen else { return }
+        guard let toolbar, let content = toolbar.contentView, let view = activeView,
+              let overlay = view.window, let screen = overlay.screen else { return }
         let available = screen.visibleFrame.insetBy(dx: 12, dy: 10)
-        let height: CGFloat = !areaControls.isHidden ? 212 : mode == .window ? 104 : 74
+        let height = ceil(content.fittingSize.height)
         var frame = toolbar.frame
         frame.size.height = height
         frame.origin = CGPoint(x: available.midX - frame.width / 2, y: available.minY + 24)
@@ -436,6 +447,20 @@ final class RegionPicker: NSObject {
         if !waitingForWindowAccess { finish(nil) }
     }
 
+    private func cancelCurrentStep() {
+        if activeView?.cancelDrag() == true {
+            activeDisplay = displayBeforeDrag ?? activeDisplay
+            areaDisplay = activeDisplay
+            refresh()
+        } else if areaControls.cancelFieldEdit() {
+            toolbar?.makeFirstResponder(areaButton)
+        } else if mode == .region, advanced {
+            advanced = false
+            refresh()
+        } else {
+            finish(nil)
+        }
+    }
 
     func finish(_ selection: CaptureRegion?) {
         guard !finished else { return }
@@ -446,12 +471,24 @@ final class RegionPicker: NSObject {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         NotificationCenter.default.removeObserver(self)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        let recordingOverlay: RecordingSelectionOverlay?
+        switch selection {
+        case let .display(id, area?)?:
+            recordingOverlay = windows.first { $0.display == id }
+                .map { RecordingSelectionOverlay(area: area, surface: $0) }
+        case let .window(window)?:
+            recordingOverlay = RecordingSelectionOverlay(window: window, surfaces: windows)
+        default:
+            recordingOverlay = nil
+        }
         toolbar?.close()
         toolbar = nil
-        for (_, window, _) in windows { window.close() }
+        for surface in windows where recordingOverlay?.contains(surface.window) != true {
+            surface.window.close()
+        }
         windows.removeAll()
         overlays.removeAll()
-        complete(selection)
+        complete(selection, recordingOverlay)
     }
 }
 
@@ -460,7 +497,103 @@ private final class SelectionPanel: NSPanel {
 }
 
 private final class SelectionWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { !ignoresMouseEvents }
+}
+
+@MainActor
+final class RecordingSelectionOverlay {
+    private let surfaces: [SelectionSurface]
+    private var tracking: Task<Void, Never>?
+
+    fileprivate init(area: CGRect, surface: SelectionSurface) {
+        surfaces = [surface]
+        prepareSurfaces(title: "Recording Area")
+        surface.view.showRecordingArea(area, animated: true)
+    }
+
+    fileprivate init?(window: SCWindow, surfaces: [SelectionSurface]) {
+        guard let owner = window.owningApplication?.processID,
+              let location = WindowLocation(id: window.windowID, owner: owner) else { return nil }
+        self.surfaces = surfaces
+        prepareSurfaces(title: "Recording Window")
+        updateWindow(location.frame(), animated: true)
+        tracking = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                try? await Task.sleep(for: .milliseconds(33), tolerance: .milliseconds(5))
+                guard !Task.isCancelled else { return }
+                self?.updateWindow(location.frame())
+            }
+        }
+    }
+
+    private func prepareSurfaces(title: String) {
+        for (_, window, view) in surfaces {
+            window.title = title
+            window.setAccessibilityLabel(title)
+            window.ignoresMouseEvents = true
+            window.initialFirstResponder = nil
+            view.setAccessibilityElement(false)
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    private func updateWindow(_ frame: CGRect?, animated: Bool = false) {
+        for (id, window, view) in surfaces {
+            let display = CGDisplayBounds(id)
+            guard let frame, display.intersects(frame) else {
+                if window.isVisible { window.orderOut(nil) }
+                continue
+            }
+            // Keep the full frame so no outline appears along the seam between displays.
+            view.showRecordingArea(frame.offsetBy(dx: -display.minX, dy: -display.minY), animated: animated)
+            if !window.isVisible { window.orderFrontRegardless() }
+        }
+    }
+
+    fileprivate func contains(_ window: NSWindow) -> Bool {
+        surfaces.contains { $0.window === window }
+    }
+
+    func update(area: CGRect) { surfaces.first?.view.showRecordingArea(area) }
+
+    func close() {
+        tracking?.cancel()
+        tracking = nil
+        for (_, window, _) in surfaces { window.close() }
+    }
+}
+
+private struct WindowLocation {
+    private let ids: CFArray
+    private let owner: pid_t
+
+    init?(id: CGWindowID, owner: pid_t) {
+        // Quartz window ID arrays contain integer values rather than CFNumber objects.
+        var idValue = UnsafeRawPointer(bitPattern: UInt(id))
+        guard idValue != nil, let ids = CFArrayCreate(nil, &idValue, 1, nil) else { return nil }
+        self.ids = ids
+        self.owner = owner
+    }
+
+    func frame() -> CGRect? {
+        guard let windows = CGWindowListCreateDescriptionFromArray(ids) as? [NSDictionary],
+              let window = windows.first,
+              window[kCGWindowOwnerPID as String] as? pid_t == owner,
+              window[kCGWindowIsOnscreen as String] as? Bool == true,
+              let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+              !frame.isEmpty else { return nil }
+        return frame
+    }
+}
+
+@MainActor
+private func drawAreaMask(in bounds: CGRect, excluding area: CGRect, opacity: CGFloat) {
+    let shading = NSBezierPath(rect: bounds)
+    if !area.isEmpty { shading.appendRect(area) }
+    shading.windingRule = .evenOdd
+    NSColor.black.withAlphaComponent(opacity).setFill()
+    shading.fill()
 }
 
 private enum AreaGuides: String, CaseIterable {
@@ -591,6 +724,13 @@ private final class AreaControls: NSStackView {
         }
     }
 
+    func cancelFieldEdit() -> Bool {
+        guard let field = fields.first(where: { $0.currentEditor() != nil }) else { return false }
+        field.abortEditing()
+        field.stringValue = values[field.tag]
+        return true
+    }
+
     private func row(_ label: String, _ a: NSTextField, _ separator: String, _ b: NSTextField) -> NSStackView {
         let name = NSTextField(labelWithString: label)
         let row = NSStackView(views: [name, a, NSTextField(labelWithString: separator), b])
@@ -623,6 +763,7 @@ private func pixelDimensions(_ rect: CGRect, scale: CGFloat) -> String {
 }
 
 private final class SelectionView: NSView {
+    var onDragStarted: (() -> Void)?
     var onSelection: (() -> Void)?
     var onCancel: (() -> Void)?
     var ratio: CGFloat?
@@ -630,6 +771,7 @@ private final class SelectionView: NSView {
     var allowsRegionEditing = true
     var highlight: CGRect?
     private(set) var selection = CGRect.zero
+    private var recordingMask: RecordingMaskView?
     private var drag: Drag?
     private enum Gesture { case draw, move, resize(AreaHandle) }
     private struct Drag {
@@ -640,7 +782,7 @@ private final class SelectionView: NSView {
     var pixelScale: CGFloat { window?.backingScaleFactor ?? 1 }
 
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { true }
+    override var acceptsFirstResponder: Bool { recordingMask == nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func resetCursorRects() {
@@ -654,14 +796,16 @@ private final class SelectionView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        if allowsRegionEditing {
+            onDragStarted?()
+            let point = convert(event.locationInWindow, from: nil)
+            let handle = AreaGeometry.isRecordable(selection) ? nearestHandle(to: point) : nil
+            let gesture: Gesture = if let handle { .resize(handle) }
+                else if selection.contains(point) { .move }
+                else { .draw }
+            drag = Drag(origin: point, original: selection, gesture: gesture)
+        }
         onSelection?()
-        guard allowsRegionEditing else { return }
-        let point = convert(event.locationInWindow, from: nil)
-        let handle = AreaGeometry.isRecordable(selection) ? nearestHandle(to: point) : nil
-        let gesture: Gesture = if let handle { .resize(handle) }
-            else if selection.contains(point) { .move }
-            else { .draw }
-        drag = Drag(origin: point, original: selection, gesture: gesture)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -734,6 +878,13 @@ private final class SelectionView: NSView {
         window?.invalidateCursorRects(for: self)
     }
 
+    func cancelDrag() -> Bool {
+        guard let drag else { return false }
+        self.drag = nil
+        restore(drag.original)
+        return true
+    }
+
     private func handleRect(_ handle: AreaHandle) -> CGRect {
         let point = handle.point(in: selection)
         return CGRect(x: point.x - 9, y: point.y - 9, width: 18, height: 18)
@@ -763,13 +914,30 @@ private final class SelectionView: NSView {
 
     override func cancelOperation(_ sender: Any?) { onCancel?() }
 
+    func showRecordingArea(_ area: CGRect, animated: Bool = false) {
+        if let recordingMask {
+            recordingMask.update(area: area)
+            return
+        }
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.18
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            layer?.add(fade, forKey: "recordingAppearance")
+        }
+        let mask = RecordingMaskView(frame: bounds, area: area)
+        mask.autoresizingMask = [.width, .height]
+        addSubview(mask)
+        recordingMask = mask
+        needsDisplay = true
+        displayIfNeeded()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        guard recordingMask == nil else { return }
         let shown = highlight ?? selection
-        let shading = NSBezierPath(rect: bounds)
-        if !shown.isEmpty { shading.appendRect(shown) }
-        shading.windingRule = .evenOdd
-        NSColor.black.withAlphaComponent(0.38).setFill()
-        shading.fill()
+        drawAreaMask(in: bounds, excluding: shown, opacity: 0.38)
 
         if shown.isEmpty {
             if allowsRegionEditing && highlight == nil {
@@ -885,5 +1053,55 @@ private final class SelectionView: NSView {
         pill.lineWidth = 1
         pill.stroke()
         label.draw(at: CGPoint(x: frame.minX + 16, y: frame.minY + 9))
+    }
+}
+
+private final class RecordingMaskView: NSView {
+    private let shades = (0..<4).map { _ in NSView() }
+    private let outline = NSView()
+    private var area: CGRect
+
+    override var isFlipped: Bool { true }
+
+    init(frame: CGRect, area: CGRect) {
+        self.area = area
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        for shade in shades {
+            shade.wantsLayer = true
+            shade.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.10).cgColor
+            addSubview(shade)
+        }
+        outline.wantsLayer = true
+        outline.layer?.borderWidth = 1
+        outline.layer?.borderColor = NSColor.white.withAlphaComponent(0.85).cgColor
+        addSubview(outline)
+        layoutMask()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(area: CGRect) {
+        guard self.area != area else { return }
+        self.area = area
+        layoutMask()
+    }
+
+    override func layout() {
+        super.layout()
+        layoutMask()
+    }
+
+    private func layoutMask() {
+        let intersection = bounds.intersection(area)
+        let hole = intersection.isEmpty ? .zero : intersection
+        // Move the four shaded pieces with the window without redrawing a display-sized view.
+        shades[0].frame = CGRect(x: 0, y: 0, width: bounds.width, height: hole.minY)
+        shades[1].frame = CGRect(x: 0, y: hole.minY, width: hole.minX, height: hole.height)
+        shades[2].frame = CGRect(x: hole.maxX, y: hole.minY, width: bounds.width - hole.maxX, height: hole.height)
+        shades[3].frame = CGRect(x: 0, y: hole.maxY, width: bounds.width, height: bounds.height - hole.maxY)
+        // Keep the border outside the highlighted content.
+        outline.frame = area.insetBy(dx: -1, dy: -1)
     }
 }

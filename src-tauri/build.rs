@@ -16,6 +16,7 @@ fn main() {
         "native/MediaInputs.swift",
         "native/MediaSourcePicker.swift",
         "native/MediaCapture.swift",
+        "native/ScreenRecordingWriter.swift",
         "native/RecordingShortcut.swift",
         "native/PermissionHelpPanel.swift",
         "native/Recorder.swift",
@@ -29,6 +30,7 @@ fn main() {
         "native/RecoveryWindow.swift",
         "native/LibraryWindow.swift",
         "native/VideoPreview.swift",
+        "native/VideoTimecode.swift",
         "native/VideoExport.swift",
     ];
     for source in sources {

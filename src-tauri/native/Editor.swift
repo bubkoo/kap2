@@ -14,10 +14,12 @@ final class Editor: NSWindowController {
     private let timeline = EditorTimeline(frame: .zero)
     private let playback = NSButton()
     private let mute = NSButton()
+    private let loopPlayback = NSButton()
     private var wantsPlayback = false
+    private var reachedPlaybackEnd = false
     private var muteAudio = false
     private var hasAudio = false
-    private let position = NSTextField(labelWithString: "0:00.00")
+    private let position = NSTextField(labelWithString: VideoTimecode.format(0))
     private let selection = NSTextField(labelWithString: "")
     private let hoverPreview = HoverPreviewStack()
     private let hoverImage = NSImageView()
@@ -36,9 +38,13 @@ final class Editor: NSWindowController {
     private let scales = [100, 75, 50, 33, 25, 20, 10]
     private var exportScale = 1.0
     private var exportFPS = 30
-    private var sourceFPS = 30
+    private var sourceFPS = VideoTimecode.defaultFrameRate
     private let exportButton = NSButton()
     private weak var editorContent: NSView?
+    private weak var exportToolbar: EditorExportToolbar?
+    private var playbackOverlay: NSStackView?
+    private weak var playbackRow: NSStackView?
+    private weak var editorInfo: NSStackView?
     private let resultView = ExportResultView(frame: .zero)
     private let editorNotice = NSTextField(wrappingLabelWithString: "")
     private let gifEstimate = NSTextField(labelWithString: "Loading…")
@@ -82,17 +88,15 @@ final class Editor: NSWindowController {
 
     init() {
         let window = EditorWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 760, height: 600),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: CGRect(origin: .zero, size: EditorWindow.defaultSize),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false
         )
         super.init(window: window)
-        setCenteredWindowTitle("Editor", on: window)
-        window.minSize = NSSize(width: 480, height: 520)
+        window.configureChrome(title: "Editor")
         window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
         window.acceptsMouseMovedEvents = true
-        window.center()
 
         preview.playerLayer.player = player
 
@@ -100,8 +104,14 @@ final class Editor: NSWindowController {
         playback.action = #selector(togglePlayback)
         mute.target = self
         mute.action = #selector(toggleMute)
+        loopPlayback.setButtonType(.pushOnPushOff)
+        updateControl(loopPlayback, symbol: "repeat", title: "Loop Playback")
+        loopPlayback.state = AppOptions.shared.loopPlayback ? .on : .off
+        loopPlayback.target = self
+        loopPlayback.action = #selector(playbackLoopChanged)
         window.onSpace = { [weak self] in
-            guard let self, self.duration > 0, self.resultView.isHidden else { return false }
+            guard let self, self.duration > 0, self.resultView.isHidden,
+                  self.window?.firstResponder !== self.loopPlayback else { return false }
             self.togglePlayback()
             return true
         }
@@ -113,8 +123,11 @@ final class Editor: NSWindowController {
         selection.textColor = .secondaryLabelColor
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let playbackRow = NSStackView(views: [playback, mute, position, spacer, selection])
+        let playbackRow = NSStackView(views: [playback, mute, loopPlayback, position, spacer, selection])
+        self.playbackRow = playbackRow
         playbackRow.spacing = 10
+        playbackRow.alignment = .centerY
+        playbackRow.isHidden = true
 
         formatPicker.addItems(withTitles: VideoExport.allCases.map(\.title))
         formatPicker.setAccessibilityLabel("Export Format")
@@ -135,6 +148,8 @@ final class Editor: NSWindowController {
         exportRow.alignment = .centerY
         exportRow.spacing = 8
         for popup in [formatPicker, destinationPicker, scalePicker] { popup.controlSize = .small }
+        editPluginButton.controlSize = .small
+        exportButton.controlSize = .small
         destinationPicker.widthAnchor.constraint(lessThanOrEqualToConstant: 143).isActive = true
         editorNotice.maximumNumberOfLines = 2
         editorNotice.lineBreakMode = .byTruncatingMiddle
@@ -156,6 +171,7 @@ final class Editor: NSWindowController {
         scalePicker.target = self
         scalePicker.action = #selector(scaleChanged)
         loopExport.state = .on
+        loopExport.controlSize = .small
         loopExport.target = self
         loopExport.action = #selector(loopChanged)
         let sizeOptions = NSStackView(views: [
@@ -166,24 +182,38 @@ final class Editor: NSWindowController {
         sizeOptions.spacing = 7
         gifEstimate.textColor = .secondaryLabelColor
         gifEstimate.maximumNumberOfLines = 2
-        let exportControls = NSStackView(views: [sizeOptions, exportRow, gifEstimate, editorNotice])
-        exportControls.orientation = .vertical
-        exportControls.alignment = .leading
-        exportControls.spacing = 7
+        let toolbar = EditorExportToolbar(sizeOptions: sizeOptions, exportActions: exportRow)
+        exportToolbar = toolbar
 
-        let controls = Kap2SurfaceStack(views: [playbackRow, timeline, exportControls])
+        let controls = NSStackView(views: [playbackRow, timeline])
         controls.orientation = .vertical
         controls.alignment = .leading
-        controls.spacing = 8
-        controls.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
-        controls.style(cornerRadius: 20)
+        controls.appearance = NSAppearance(named: .darkAqua)
+        controls.spacing = 2
+        controls.edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 0, right: 10)
+        controls.wantsLayer = true
+        controls.layer?.cornerRadius = 13
+        controls.translatesAutoresizingMaskIntoConstraints = false
+        playbackOverlay = controls
+        preview.addSubview(controls)
 
-        let content = NSStackView(views: [preview, controls])
+        let info = Kap2SurfaceStack(views: [gifEstimate, editorNotice])
+        info.orientation = .vertical
+        info.alignment = .leading
+        info.spacing = 4
+        info.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+        info.appearance = NSAppearance(named: .darkAqua)
+        info.style(cornerRadius: 10, floating: true)
+        info.translatesAutoresizingMaskIntoConstraints = false
+        editorInfo = info
+        preview.addSubview(info)
+
+        let content = NSStackView(views: [preview, toolbar])
         content.orientation = .vertical
         content.alignment = .leading
-        content.spacing = 12
+        content.spacing = 0
         content.translatesAutoresizingMaskIntoConstraints = false
-        let root = FileDropView()
+        let root = EditorRootView()
         root.onDrop = { [weak self] urls in self?.onImport?(urls) }
         root.addSubview(content)
         editorContent = content
@@ -197,25 +227,35 @@ final class Editor: NSWindowController {
         }
         root.addSubview(resultView)
         window.contentView = root
+        window.installTitleBar(in: root)
+        window.onPreviewHover = { [weak self] in self?.refreshPlaybackOverlay() }
+        let resultInset: CGFloat = 16
         NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
-            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            content.topAnchor.constraint(equalTo: root.topAnchor),
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            content.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             preview.widthAnchor.constraint(equalTo: content.widthAnchor),
             preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
-            controls.widthAnchor.constraint(equalTo: content.widthAnchor),
-            resultView.topAnchor.constraint(equalTo: content.topAnchor),
-            resultView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            resultView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            resultView.trailingAnchor.constraint(equalTo: content.trailingAnchor)
+            toolbar.widthAnchor.constraint(equalTo: content.widthAnchor),
+            toolbar.heightAnchor.constraint(equalToConstant: EditorWindow.toolbarHeight),
+            resultView.topAnchor.constraint(equalTo: window.titleBarBottomAnchor, constant: 8),
+            resultView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -resultInset),
+            resultView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: resultInset),
+            resultView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -resultInset)
         ])
         NSLayoutConstraint.activate([
-            playbackRow.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -32),
-            timeline.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -32),
+            controls.leadingAnchor.constraint(equalTo: preview.leadingAnchor, constant: 12),
+            controls.trailingAnchor.constraint(equalTo: preview.trailingAnchor, constant: -12),
+            controls.bottomAnchor.constraint(equalTo: preview.bottomAnchor, constant: -4),
+            playbackRow.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -20),
+            timeline.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -20),
             timeline.heightAnchor.constraint(equalToConstant: 32),
-            exportControls.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor, constant: -32),
-            editorNotice.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor, constant: -32)
+            info.leadingAnchor.constraint(equalTo: controls.leadingAnchor),
+            info.trailingAnchor.constraint(lessThanOrEqualTo: controls.trailingAnchor),
+            info.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -8),
+            gifEstimate.widthAnchor.constraint(lessThanOrEqualToConstant: 340),
+            editorNotice.widthAnchor.constraint(lessThanOrEqualToConstant: 340)
         ])
         timeline.onEdit = { [weak self] part, seconds in self?.editTimeline(part, seconds: seconds) }
         timeline.onHover = { [weak self] seconds in self?.showHoverFrame(at: seconds) }
@@ -223,8 +263,10 @@ final class Editor: NSWindowController {
             guard let self else { return }
             if !dragging && part != .playhead { self.wantsPlayback = true }
             self.syncPlayback()
+            self.refreshPlaybackOverlay()
         }
-        setupHoverPreview()
+        timeline.onFocusChange = { [weak self] in self?.refreshPlaybackOverlay() }
+        setupHoverPreview(above: controls)
         reloadDestinations()
         refreshExportActions()
         playbackObserver = player.addPeriodicTimeObserver(
@@ -232,7 +274,7 @@ final class Editor: NSWindowController {
         ) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, self.duration > 0 else { return }
-                if self.timeline.draggedPart == nil { self.setPosition(time.seconds) }
+                if self.timeline.draggedPart == nil && !self.reachedPlaybackEnd { self.setPosition(time.seconds) }
             }
         }
         playbackEndObserver = NotificationCenter.default.addObserver(
@@ -243,7 +285,7 @@ final class Editor: NSWindowController {
             MainActor.assumeIsolated {
                 guard let self, let item = self.player.currentItem,
                       ObjectIdentifier(item) == endedID else { return }
-                self.syncPlayback(rewind: true)
+                self.playbackDidEnd()
             }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(windowClosing),
@@ -263,6 +305,7 @@ final class Editor: NSWindowController {
     required init?(coder: NSCoder) { nil }
 
     func showRecording(_ url: URL, onReady: (() -> Void)? = nil) {
+        exportToolbar?.closeOptions()
         persistEdits()
         do { try library.flush() } catch { library.report(error) }
         let entry: RecordingEntry
@@ -275,14 +318,16 @@ final class Editor: NSWindowController {
             alert.runModal()
             return
         }
+        let opensNewResult = entryID != entry.id || window?.isVisible != true
         restoring = true
         entryID = entry.id
         let saved = library.settings(entry.id)
         let filename = url.lastPathComponent
-        if let window {
+        if let window = window as? EditorWindow {
+            if opensNewResult { window.placeOnActiveScreen() }
             let isKapRecording = url.deletingLastPathComponent() == RecordingLibrary.recordingsDirectory
                 && filename.hasPrefix("Kap2-")
-            setCenteredWindowTitle(isKapRecording ? String(filename.dropFirst(5)) : filename, on: window)
+            window.setEditorTitle(isKapRecording ? String(filename.dropFirst(5)) : filename)
         }
         estimateTask?.cancel()
         showHoverFrame(at: nil)
@@ -291,11 +336,15 @@ final class Editor: NSWindowController {
         resultView.isHidden = true
         editorContent?.isHidden = false
         retryRequest = nil
+        loopPlayback.state = AppOptions.shared.loopPlayback ? .on : .off
         wantsPlayback = true
+        reachedPlaybackEnd = false
         hasAudio = false
         gifEstimate.stringValue = "Loading…"
         videoSize = .zero
+        preview.sourceSize = .zero
         duration = 0
+        sourceFPS = VideoTimecode.defaultFrameRate
         source = url
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
@@ -307,6 +356,7 @@ final class Editor: NSWindowController {
         selection.stringValue = "Loading…"
         updatePlaybackButton()
         updateMuteButton()
+        NSApp.setActivationPolicy(.regular)
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -319,7 +369,7 @@ final class Editor: NSWindowController {
                     return
                 }
                 let geometry = try await VideoGeometry.load(track)
-                let nominalFPS = Double((try? await track.load(.nominalFrameRate)) ?? 30)
+                let nominalFPS = Double((try? await track.load(.nominalFrameRate)) ?? 0)
                 let hasAudio = (try? await asset.loadTracks(withMediaType: .audio).isEmpty) == false
                 guard player.currentItem === item else { return }
                 guard length.isFinite, length > 0 else {
@@ -327,13 +377,14 @@ final class Editor: NSWindowController {
                     return
                 }
                 videoSize = geometry.size
+                preview.sourceSize = geometry.size
                 self.hasAudio = hasAudio
                 muteAudio = saved.muteAudio ?? false
                 duration = length
                 timeline.reset(duration: length, start: saved.start, end: saved.end)
                 let format = VideoExport(rawValue: saved.format) ?? .mp4
                 formatPicker.selectItem(at: VideoExport.allCases.firstIndex(of: format) ?? 0)
-                sourceFPS = nominalFPS.isFinite && nominalFPS > 0 ? Int(min(240, nominalFPS.rounded())) : 30
+                sourceFPS = entry.frameRate ?? VideoTimecode.nominalRate(nominalFPS)
                 exportFPS = boundedFPS(saved.exportFPS ?? (format == .gif ? saved.gifFPS : sourceFPS))
                 let longestSide = max(videoSize.width, videoSize.height)
                 exportScale = boundedScale(saved.exportScale ?? (format == .gif ? min(1, Double(saved.gifSide) / longestSide) : 1))
@@ -344,7 +395,7 @@ final class Editor: NSWindowController {
                 reloadDestinations(preferred: saved.exportDestination)
                 refreshExportSize()
                 restoring = false
-                library.updateMetadata(entry.id, duration: length, size: videoSize)
+                library.updateMetadata(entry.id, duration: length, size: videoSize, frameRate: sourceFPS)
                 setPosition(timeline.start)
                 seek(to: timeline.start)
                 persistEdits()
@@ -393,7 +444,10 @@ final class Editor: NSWindowController {
         return scale.isFinite ? min(1, max(2 / shortest, scale)) : 1
     }
 
-    private func boundedFPS(_ value: Int) -> Int { min(max(1, sourceFPS), max(min(5, sourceFPS), value)) }
+    private func boundedFPS(_ value: Int) -> Int {
+        let limit = min(240, sourceFPS)
+        return min(limit, max(min(5, limit), value))
+    }
 
     private func refreshExportSize() {
         let size = outputSize
@@ -573,6 +627,7 @@ final class Editor: NSWindowController {
         gifEstimate.isHidden = selectedFormat != .gif
         editorNotice.stringValue = library.lastError ?? (exportTask != nil && resultView.isHidden ? "Finishing the previous export…" : "")
         editorNotice.isHidden = editorNotice.stringValue.isEmpty
+        editorInfo?.isHidden = gifEstimate.isHidden && editorNotice.isHidden
     }
 
     private func chooseDestination(_ request: ExportRequest) {
@@ -630,6 +685,7 @@ final class Editor: NSWindowController {
     }
 
     private func export(_ request: ExportRequest, to destination: URL, application: URL? = nil) {
+        exportToolbar?.closeOptions()
         retryRequest = request
         showHoverFrame(at: nil)
         editorContent?.isHidden = true
@@ -770,7 +826,7 @@ final class Editor: NSWindowController {
         syncPlayback()
     }
 
-    private func setupHoverPreview() {
+    private func setupHoverPreview(above controls: NSView) {
         hoverPreview.orientation = .vertical
         hoverPreview.spacing = 4
         hoverPreview.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
@@ -784,10 +840,18 @@ final class Editor: NSWindowController {
         preview.addSubview(hoverPreview, positioned: .above, relativeTo: nil)
         NSLayoutConstraint.activate([
             hoverPreview.trailingAnchor.constraint(equalTo: preview.trailingAnchor, constant: -12),
-            hoverPreview.bottomAnchor.constraint(equalTo: preview.bottomAnchor, constant: -12),
+            hoverPreview.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -8),
             hoverImage.widthAnchor.constraint(equalToConstant: 160),
             hoverImage.heightAnchor.constraint(equalToConstant: 90)
         ])
+    }
+
+    private func refreshPlaybackOverlay() {
+        let expanded = (window as? EditorWindow)?.pointerOverPreview == true
+            || timeline.draggedPart != nil || timeline.hasKeyboardFocus
+        playbackRow?.isHidden = !expanded
+        timeline.showsControls = expanded
+        playbackOverlay?.layer?.backgroundColor = expanded ? NSColor.black.withAlphaComponent(0.73).cgColor : nil
     }
 
     private func showHoverFrame(at seconds: Double?) {
@@ -818,15 +882,20 @@ final class Editor: NSWindowController {
     }
 
     @objc private func windowLostFocus() {
+        (window as? EditorWindow)?.updatePreviewHover(at: nil)
         showHoverFrame(at: nil)
         player.pause()
         resultView.pause()
         updatePlaybackButton()
     }
 
-    @objc private func windowGainedFocus() { syncPlayback() }
+    @objc private func windowGainedFocus() {
+        if let window = window as? EditorWindow { window.updatePreviewHover(at: window.mouseLocationOutsideOfEventStream) }
+        syncPlayback()
+    }
 
     @objc private func windowClosing() {
+        exportToolbar?.closeOptions()
         persistEdits()
         do { try library.flush() } catch { library.report(error) }
         estimateTask?.cancel()
@@ -834,6 +903,7 @@ final class Editor: NSWindowController {
         player.pause()
         resultView.pause()
         updatePlaybackButton()
+        NSApp.setActivationPolicy(.accessory)
     }
 
     private func setPosition(_ seconds: Double) {
@@ -869,11 +939,25 @@ final class Editor: NSWindowController {
         syncPlayback()
     }
 
-    private func syncPlayback(rewind: Bool = false) {
+    @objc private func playbackLoopChanged() {
+        AppOptions.shared.loopPlayback = loopPlayback.state == .on
+    }
+
+    private func playbackDidEnd() {
+        guard duration > 0, timeline.draggedPart == nil else { return }
+        reachedPlaybackEnd = true
+        if !AppOptions.shared.loopPlayback {
+            wantsPlayback = false
+            setPosition(timeline.end)
+        }
+        syncPlayback()
+    }
+
+    private func syncPlayback() {
         if wantsPlayback, duration > 0, window?.isKeyWindow == true, timeline.draggedPart == nil,
            resultView.isHidden, !selectingDestination {
             let current = player.currentTime().seconds
-            if rewind || !current.isFinite || current < timeline.start - 0.02 || current >= timeline.end {
+            if reachedPlaybackEnd || !current.isFinite || current < timeline.start - 0.02 || current >= timeline.end {
                 seek(to: timeline.start)
             }
             player.play()
@@ -906,6 +990,7 @@ final class Editor: NSWindowController {
     }
 
     private func seek(to seconds: Double) {
+        reachedPlaybackEnd = false
         player.seek(to: time(seconds), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
@@ -914,17 +999,105 @@ final class Editor: NSWindowController {
     }
 
     private func timestamp(_ seconds: Double) -> String {
-        let centiseconds = seconds.isFinite ? Int(max(0, seconds) * 100) : 0
-        return String(format: "%d:%02d.%02d", centiseconds / 6000, centiseconds / 100 % 60, centiseconds % 100)
+        VideoTimecode.format(seconds, frameRate: sourceFPS)
     }
 }
 
 @MainActor
 private final class EditorWindow: NSWindow {
+    static let defaultSize = NSSize(width: 1040, height: 760)
+    private static let minimumSize = NSSize(width: 540, height: 520)
+    static let toolbarHeight: CGFloat = 48
+
     var onSpace: (() -> Bool)?
     var onEscape: (() -> Bool)?
+    var onPreviewHover: (() -> Void)?
+    private(set) var pointerOverPreview = false
+    private let hoverTitleBar = EditorTitleBar(frame: .zero)
+    private var titleBarHeight: NSLayoutConstraint?
+    var titleBarBottomAnchor: NSLayoutYAxisAnchor { hoverTitleBar.bottomAnchor }
+
+    func configureChrome(title: String) {
+        titlebarAppearsTransparent = true
+        titleVisibility = .hidden
+        titlebarSeparatorStyle = .none
+        setEditorTitle(title)
+        showWindowControls(false)
+    }
+
+    func setEditorTitle(_ title: String) {
+        self.title = title
+        hoverTitleBar.label.stringValue = title
+    }
+
+    func installTitleBar(in root: NSView) {
+        hoverTitleBar.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(hoverTitleBar)
+        let height = hoverTitleBar.heightAnchor.constraint(equalToConstant: 32)
+        titleBarHeight = height
+        NSLayoutConstraint.activate([
+            hoverTitleBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            hoverTitleBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            hoverTitleBar.topAnchor.constraint(equalTo: root.topAnchor),
+            height
+        ])
+        showWindowControls(false)
+    }
+
+    func alignTitleBarWithWindowButtons() {
+        guard let titleBarHeight, let root = contentView,
+              let button = standardWindowButton(.closeButton), button.superview != nil,
+              !button.bounds.isEmpty else { return }
+        let center = root.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), from: button)
+        guard root.bounds.contains(center) else { return }
+        let height = 2 * (root.bounds.maxY - center.y)
+        if titleBarHeight.constant != height { titleBarHeight.constant = height }
+    }
+
+    func updatePreviewHover(at point: NSPoint?) {
+        let hovering = point.flatMap { point in
+            contentView.map { view in
+                let local = view.convert(point, from: nil)
+                return view.bounds.contains(local) && local.y >= Self.toolbarHeight
+            }
+        } == true
+        guard hovering != pointerOverPreview else { return }
+        pointerOverPreview = hovering
+        showWindowControls(hovering)
+        onPreviewHover?()
+    }
+
+    private func showWindowControls(_ visible: Bool) {
+        if visible { alignTitleBarWithWindowButtons() }
+        hoverTitleBar.isHidden = !visible
+        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            standardWindowButton(button)?.isHidden = !visible
+        }
+    }
+
+    func placeOnActiveScreen() {
+        let pointer = NSEvent.mouseLocation
+        let screen = NSApp.keyWindow?.screen ?? NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+        guard let available = screen?.visibleFrame.insetBy(dx: 20, dy: 16),
+              available.width > 0, available.height > 0 else {
+            minSize = Self.minimumSize
+            setContentSize(Self.defaultSize)
+            center()
+            return
+        }
+        let width = min(Self.defaultSize.width, available.width)
+        let height = min(Self.defaultSize.height, available.height)
+        minSize = NSSize(width: min(Self.minimumSize.width, width), height: min(Self.minimumSize.height, height))
+        setFrame(NSRect(x: available.midX - width / 2, y: available.midY - height / 2,
+                        width: width, height: height), display: false)
+    }
 
     override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .otherMouseDown, .scrollWheel:
+            updatePreviewHover(at: event.locationInWindow)
+        default: break
+        }
         if event.type == .keyDown, attachedSheet == nil,
            event.modifierFlags.intersection([.control, .option, .command, .shift]).isEmpty {
             let action: (() -> Bool)? = switch Int(event.keyCode) {
@@ -935,6 +1108,126 @@ private final class EditorWindow: NSWindow {
             if let action, event.isARepeat || action() { return }
         }
         super.sendEvent(event)
+    }
+}
+
+@MainActor
+private final class EditorRootView: FileDropView {
+    private var tracking: NSTrackingArea?
+
+    override func layout() {
+        super.layout()
+        (window as? EditorWindow)?.alignTitleBarWithWindowButtons()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) { (window as? EditorWindow)?.updatePreviewHover(at: event.locationInWindow) }
+    override func mouseExited(with event: NSEvent) { (window as? EditorWindow)?.updatePreviewHover(at: nil) }
+}
+
+@MainActor
+private final class EditorTitleBar: NSVisualEffectView {
+    let label = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        material = .titlebar
+        blendingMode = .withinWindow
+        state = .active
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.alignment = .center
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setAccessibilityElement(false)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -200)
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+}
+
+@MainActor
+private final class EditorExportToolbar: Kap2SurfaceStack {
+    private let sizeOptions: NSStackView
+    private let exportActions: NSStackView
+    private let sizeButton = NSButton()
+    private let popover = NSPopover()
+    private var compact = false
+
+    init(sizeOptions: NSStackView, exportActions: NSStackView) {
+        self.sizeOptions = sizeOptions
+        self.exportActions = exportActions
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .centerY
+        edgeInsets = NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 14)
+        spacing = 8
+        style(cornerRadius: 0, showsBorder: false)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        sizeButton.title = "Size & FPS…"
+        sizeButton.controlSize = .small
+        sizeButton.target = self
+        sizeButton.action = #selector(showOptions)
+        sizeButton.isHidden = true
+        popover.behavior = .transient
+        for view in [sizeOptions, sizeButton, spacer, exportActions] { addArrangedSubview(view) }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        let expandedWidth = sizeOptions.fittingSize.width + exportActions.fittingSize.width
+            + edgeInsets.left + edgeInsets.right + 2 * spacing
+        // Switch before AppKit clamps resizing to the expanded group's minimum width.
+        let needsCompactBar = bounds.width < max(840, expandedWidth + 2 * spacing)
+        if needsCompactBar != compact {
+            compact = needsCompactBar
+            sizeButton.isHidden = !compact
+            if compact {
+                removeArrangedSubview(sizeOptions)
+                sizeOptions.removeFromSuperview()
+            } else {
+                closeOptions()
+                sizeOptions.removeFromSuperview()
+                insertArrangedSubview(sizeOptions, at: 0)
+            }
+        }
+        super.layout()
+    }
+
+    func closeOptions() {
+        if popover.isShown { popover.performClose(nil) }
+    }
+
+    @objc private func showOptions() {
+        guard compact, !popover.isShown else { return }
+        sizeOptions.removeFromSuperview()
+        let panel = NSStackView(views: [sizeOptions])
+        let inset: CGFloat = 14
+        panel.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+        let size = panel.fittingSize
+        panel.frame = NSRect(origin: .zero, size: size)
+        let controller = NSViewController()
+        controller.view = panel
+        popover.contentViewController = controller
+        popover.contentSize = size
+        popover.show(relativeTo: sizeButton.bounds, of: sizeButton, preferredEdge: .maxY)
     }
 }
 
@@ -952,6 +1245,9 @@ private final class EditorTimeline: NSView {
     var onEdit: ((Part, Double) -> Void)?
     var onHover: ((Double?) -> Void)?
     var onDrag: ((Part, Bool) -> Void)?
+    var onFocusChange: (() -> Void)?
+    var showsControls = false { didSet { if oldValue != showsControls { needsDisplay = true } } }
+    private(set) var hasKeyboardFocus = false
     private(set) var start = 0.0
     private(set) var end = 0.0
     private(set) var draggedPart: Part?
@@ -993,12 +1289,20 @@ private final class EditorTimeline: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let middle = bounds.midY
-        let track = CGRect(x: inset, y: middle - 8, width: trackWidth, height: 16)
-        NSColor.quaternaryLabelColor.setFill()
-        NSBezierPath(roundedRect: track, xRadius: 8, yRadius: 8).fill()
+        let height: CGFloat = showsControls ? 12 : 4
+        let track = CGRect(x: inset, y: middle - height / 2, width: trackWidth, height: height)
+        NSColor.white.withAlphaComponent(0.32).setFill()
+        NSBezierPath(roundedRect: track, xRadius: height / 2, yRadius: height / 2).fill()
         guard duration > 0 else { return }
 
-        let selection = CGRect(x: x(start), y: middle - 8, width: x(end) - x(start), height: 16)
+        if !showsControls {
+            let played = CGRect(x: x(start), y: track.minY, width: max(0, x(min(position, end)) - x(start)), height: height)
+            accent.setFill()
+            NSBezierPath(roundedRect: played, xRadius: 2, yRadius: 2).fill()
+            return
+        }
+
+        let selection = CGRect(x: x(start), y: track.minY, width: x(end) - x(start), height: height)
         accent.withAlphaComponent(0.30).setFill()
         NSBezierPath(roundedRect: selection, xRadius: 6, yRadius: 6).fill()
 
@@ -1021,11 +1325,15 @@ private final class EditorTimeline: NSView {
     }
 
     override func becomeFirstResponder() -> Bool {
+        hasKeyboardFocus = true
+        onFocusChange?()
         needsDisplay = true
         return true
     }
 
     override func resignFirstResponder() -> Bool {
+        hasKeyboardFocus = false
+        onFocusChange?()
         needsDisplay = true
         return true
     }

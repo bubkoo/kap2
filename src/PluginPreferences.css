@@ -17,6 +17,7 @@
 .plugin-views button { min-width: 88px; }
 .plugin-actions { justify-content: flex-end; flex-wrap: wrap; }
 .plugin-list-actions { justify-content: flex-start; }
+.plugins-panel > .option-note:last-child { margin-bottom: 0; }
 
 .plugin-list.settings-card {
   flex: 1;
