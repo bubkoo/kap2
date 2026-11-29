@@ -1,9 +1,9 @@
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 
 @MainActor
 final class Editor: NSWindowController {
-    var onShowHistory: (() -> Void)?
     var onImport: (([URL]) -> Void)?
     private let library = RecordingLibrary.shared
     private var entryID: UUID?
@@ -15,6 +15,10 @@ final class Editor: NSWindowController {
     private var crop: CGRect?
     private let timeline = EditorTimeline(frame: .zero)
     private let playback = NSButton()
+    private let mute = NSButton()
+    private var wantsPlayback = false
+    private var muteAudio = false
+    private var hasAudio = false
     private let position = NSTextField(labelWithString: "0:00.00")
     private let selection = NSTextField(labelWithString: "")
     private let hoverPreview = HoverPreviewStack()
@@ -22,34 +26,69 @@ final class Editor: NSWindowController {
     private let hoverTime = NSTextField(labelWithString: "")
     private var hoverGenerator: AVAssetImageGenerator?
     private var hoverTask: Task<Void, Never>?
-    private let formatPicker = NSSegmentedControl(labels: ["MP4", "GIF"], trackingMode: .selectOne, target: nil, action: nil)
+    private let formatPicker = NSPopUpButton()
+    private let destinationPicker = NSPopUpButton()
+    private let editPluginButton = NSButton()
+    private let widthField = NSTextField()
+    private let heightField = NSTextField()
+    private let scalePicker = NSPopUpButton()
+    private let fpsField = NSTextField()
+    private let loopExport = NSButton(checkboxWithTitle: "Loop", target: nil, action: nil)
+    private var loopOverride: Bool?
+    private let scales = [100, 75, 50, 33, 25, 20, 10]
+    private var exportScale = 1.0
+    private var exportFPS = 30
+    private var sourceFPS = 30
     private let exportButton = NSButton()
-    private weak var gifSettingsRow: NSView?
-    private weak var resultRow: NSView?
-    private let resultActions = NSStackView()
-    private var result: URL?
-    private let cancelExport = NSButton()
-    private let exportStatus = NSTextField(labelWithString: "")
-    private let gifSize = NSPopUpButton()
-    private let gifFPS = NSPopUpButton()
+    private weak var editorContent: NSView?
+    private let resultView = ExportResultView(frame: .zero)
+    private let editorNotice = NSTextField(wrappingLabelWithString: "")
     private let gifEstimate = NSTextField(labelWithString: "Loading…")
-    private let gifSizes = [240, 360, 480, 720, 1080]
-    private let gifFrameRates = [6, 8, 12, 16, 20, 25]
     private var estimateTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
+    private var activeHistoryExport: UUID?
+    private var lastExportDirectory: URL?
+    private enum Destination: Equatable {
+        case disk, clipboard, application, plugin(String)
+
+        var key: String {
+            switch self {
+            case .disk: "disk"
+            case .clipboard: "clipboard"
+            case .application: "application"
+            case .plugin(let id): id
+            }
+        }
+    }
+    private var destinations: [Destination] = [.disk, .clipboard, .application]
+    private var editPlugin: String?
+    private struct ExportRequest {
+        let source: URL
+        let format: VideoExport
+        let range: CMTimeRange
+        let size: ExportSize
+        let fps: Int
+        let loops: Bool
+        let crop: CGRect?
+        let muteAudio: Bool
+        let destination: Destination
+        let editPlugin: String?
+    }
+    private var retryRequest: ExportRequest?
     private var selectingDestination = false
     private var source: URL?
     private var duration = 0.0
     private var playbackObserver: Any?
+    private var playbackEndObserver: NSObjectProtocol?
 
     init() {
-        let window = NSWindow(
+        let window = EditorWindow(
             contentRect: CGRect(x: 0, y: 0, width: 760, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
         super.init(window: window)
-        window.title = "Kap2 · Editor"
+        setCenteredWindowTitle("Editor", on: window)
         window.minSize = NSSize(width: 480, height: 520)
         window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
@@ -65,6 +104,7 @@ final class Editor: NSWindowController {
             cropStatus.stringValue = size.width > 0
                 ? "Crop  \(Int(size.width)) × \(Int(size.height)) px"
                 : "Crop"
+            refreshExportSize()
             scheduleGIFEstimate()
             persistEdits()
         }
@@ -76,66 +116,78 @@ final class Editor: NSWindowController {
 
         playback.target = self
         playback.action = #selector(togglePlayback)
+        mute.target = self
+        mute.action = #selector(toggleMute)
+        window.onSpace = { [weak self] in
+            guard let self, self.duration > 0, self.resultView.isHidden else { return false }
+            self.togglePlayback()
+            return true
+        }
+        window.onEscape = { [weak self] in self?.resultView.handleEscape() == true }
         updatePlaybackButton()
+        updateMuteButton()
         position.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         selection.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         selection.textColor = .secondaryLabelColor
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let playbackRow = NSStackView(views: [playback, position, spacer, NSButton(title: "Recording History", target: self, action: #selector(showHistory)), selection])
+        let playbackRow = NSStackView(views: [playback, mute, position, spacer, selection])
         playbackRow.spacing = 10
 
-        formatPicker.selectedSegment = 0
+        formatPicker.addItems(withTitles: VideoExport.allCases.map(\.title))
         formatPicker.setAccessibilityLabel("Export Format")
         formatPicker.target = self
         formatPicker.action = #selector(formatChanged)
-        exportButton.title = "Export MP4"
+        destinationPicker.setAccessibilityLabel("Export Destination")
+        destinationPicker.target = self
+        destinationPicker.action = #selector(destinationChanged)
+        editPluginButton.target = self
+        editPluginButton.action = #selector(showEditPlugins)
+        updateControl(editPluginButton, symbol: "plus", title: "Add Edit Plugin")
+        exportButton.title = "Convert"
         exportButton.bezelStyle = .rounded
         exportButton.keyEquivalent = ""
         exportButton.target = self
         exportButton.action = #selector(saveSelectedFormat)
-        cancelExport.title = "Cancel"
-        cancelExport.target = self
-        cancelExport.action = #selector(cancel)
-        let exportRow = NSStackView(views: [formatPicker, exportButton, cancelExport])
+        let exportRow = NSStackView(views: [editPluginButton, formatPicker, destinationPicker, exportButton])
+        exportRow.alignment = .centerY
         exportRow.spacing = 8
-        exportStatus.maximumNumberOfLines = 2
-        exportStatus.lineBreakMode = .byTruncatingMiddle
-        exportStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        resultActions.addArrangedSubview(NSButton(title: "Copy File", target: self, action: #selector(copyResult)))
-        resultActions.addArrangedSubview(NSButton(title: "Open Video", target: self, action: #selector(openResult)))
-        resultActions.spacing = 8
-        let resultRow = NSStackView(views: [exportStatus, resultActions])
-        resultRow.spacing = 10
+        for popup in [formatPicker, destinationPicker, scalePicker] { popup.controlSize = .small }
+        destinationPicker.widthAnchor.constraint(lessThanOrEqualToConstant: 143).isActive = true
+        editorNotice.maximumNumberOfLines = 2
+        editorNotice.lineBreakMode = .byTruncatingMiddle
+        editorNotice.textColor = .secondaryLabelColor
 
-        gifSize.addItems(withTitles: gifSizes.map { "\($0) px" })
-        gifSize.selectItem(at: gifSizes.firstIndex(of: 720) ?? 0)
-        gifSize.setAccessibilityLabel("GIF Longest Side")
-        gifFPS.addItems(withTitles: gifFrameRates.map { "\($0) fps" })
-        gifFPS.selectItem(at: gifFrameRates.firstIndex(of: 12) ?? 0)
-        gifFPS.setAccessibilityLabel("GIF Frame Rate")
-        for popup in [gifSize, gifFPS] {
-            popup.target = self
-            popup.action = #selector(gifSettingsChanged)
+        for (field, label, width) in [
+            (widthField, "Export Width", 58.0), (heightField, "Export Height", 58.0), (fpsField, "Export Frame Rate", 40.0)
+        ] {
+            field.setAccessibilityLabel(label)
+            field.controlSize = .small
+            field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+            field.alignment = .center
+            (field.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
+            field.target = self
+            field.action = #selector(exportNumberChanged(_:))
+            field.widthAnchor.constraint(equalToConstant: width).isActive = true
         }
-        let gifOptions = NSStackView(views: [
-            NSTextField(labelWithString: "GIF Longest Side"), gifSize,
-            NSTextField(labelWithString: "Frame Rate"), gifFPS
+        scalePicker.setAccessibilityLabel("Export Scale")
+        scalePicker.target = self
+        scalePicker.action = #selector(scaleChanged)
+        loopExport.state = .on
+        loopExport.target = self
+        loopExport.action = #selector(loopChanged)
+        let sizeOptions = NSStackView(views: [
+            NSTextField(labelWithString: "Size"), widthField, NSTextField(labelWithString: "×"), heightField,
+            scalePicker, NSTextField(labelWithString: "FPS"), fpsField, loopExport
         ])
-        gifOptions.alignment = .centerY
-        gifOptions.spacing = 8
+        sizeOptions.alignment = .centerY
+        sizeOptions.spacing = 7
         gifEstimate.textColor = .secondaryLabelColor
         gifEstimate.maximumNumberOfLines = 2
-        let gifSettingsRow = NSStackView(views: [gifOptions, gifEstimate])
-        gifSettingsRow.orientation = .vertical
-        gifSettingsRow.alignment = .leading
-        gifSettingsRow.spacing = 4
-        let exportControls = NSStackView(views: [exportRow, gifSettingsRow, resultRow])
+        let exportControls = NSStackView(views: [sizeOptions, exportRow, gifEstimate, editorNotice])
         exportControls.orientation = .vertical
         exportControls.alignment = .leading
         exportControls.spacing = 7
-        self.gifSettingsRow = gifSettingsRow
-        self.resultRow = resultRow
 
         let controls = Kap2SurfaceStack(views: [playbackRow, timeline, cropControls, exportControls])
         controls.orientation = .vertical
@@ -152,6 +204,16 @@ final class Editor: NSWindowController {
         let root = FileDropView()
         root.onDrop = { [weak self] urls in self?.onImport?(urls) }
         root.addSubview(content)
+        editorContent = content
+        resultView.isHidden = true
+        resultView.translatesAutoresizingMaskIntoConstraints = false
+        resultView.onBack = { [weak self] in self?.backToEditing() }
+        resultView.onCancel = { [weak self] in self?.exportTask?.cancel() }
+        resultView.onRetry = { [weak self] in
+            guard let self, let request = self.retryRequest else { return }
+            self.chooseDestination(request)
+        }
+        root.addSubview(resultView)
         window.contentView = root
         NSLayoutConstraint.activate([
             content.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
@@ -160,42 +222,63 @@ final class Editor: NSWindowController {
             content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             preview.widthAnchor.constraint(equalTo: content.widthAnchor),
             preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
-            controls.widthAnchor.constraint(equalTo: content.widthAnchor)
+            controls.widthAnchor.constraint(equalTo: content.widthAnchor),
+            resultView.topAnchor.constraint(equalTo: content.topAnchor),
+            resultView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            resultView.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            resultView.trailingAnchor.constraint(equalTo: content.trailingAnchor)
         ])
         NSLayoutConstraint.activate([
             playbackRow.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -32),
             timeline.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -32),
             timeline.heightAnchor.constraint(equalToConstant: 32),
             exportControls.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor, constant: -32),
-            resultRow.widthAnchor.constraint(lessThanOrEqualTo: exportControls.widthAnchor)
+            editorNotice.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor, constant: -32)
         ])
         timeline.onEdit = { [weak self] part, seconds in self?.editTimeline(part, seconds: seconds) }
         timeline.onHover = { [weak self] seconds in self?.showHoverFrame(at: seconds) }
+        timeline.onDrag = { [weak self] part, dragging in
+            guard let self else { return }
+            if !dragging && part != .playhead { self.wantsPlayback = true }
+            self.syncPlayback()
+        }
         setupHoverPreview()
+        reloadDestinations()
         refreshExportActions()
         playbackObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(value: 1, timescale: 15), queue: .main
         ) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, let item = self.player.currentItem else { return }
+                guard let self, self.duration > 0 else { return }
                 if self.timeline.draggedPart == nil { self.setPosition(time.seconds) }
-                if self.player.rate != 0, time >= item.forwardPlaybackEndTime {
-                    self.player.pause()
-                }
-                self.updatePlaybackButton()
+            }
+        }
+        playbackEndObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let ended = notification.object as? AVPlayerItem else { return }
+            let endedID = ObjectIdentifier(ended)
+            MainActor.assumeIsolated {
+                guard let self, let item = self.player.currentItem,
+                      ObjectIdentifier(item) == endedID else { return }
+                self.syncPlayback(rewind: true)
             }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(windowClosing),
                                                name: NSWindow.willCloseNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowLostFocus),
                                                name: NSWindow.didResignKeyNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowGainedFocus),
+                                               name: NSWindow.didBecomeKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(libraryIssue),
                                                name: RecordingLibrary.issue, object: library)
+        NotificationCenter.default.addObserver(self, selector: #selector(pluginsChanged),
+                                               name: KapPlugins.changed, object: nil)
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func showRecording(_ url: URL) {
+    func showRecording(_ url: URL, onReady: (() -> Void)? = nil) {
         persistEdits()
         do { try library.flush() } catch { library.report(error) }
         let entry: RecordingEntry
@@ -211,17 +294,26 @@ final class Editor: NSWindowController {
         restoring = true
         entryID = entry.id
         let saved = library.settings(entry.id)
-        window?.title = "Kap2 · \(url.lastPathComponent)"
+        let filename = url.lastPathComponent
+        if let window {
+            let isKapRecording = url.deletingLastPathComponent() == RecordingLibrary.recordingsDirectory
+                && filename.hasPrefix("Kap2-")
+            setCenteredWindowTitle(isKapRecording ? String(filename.dropFirst(5)) : filename, on: window)
+        }
         estimateTask?.cancel()
         showHoverFrame(at: nil)
         hoverGenerator = nil
-        result = nil
+        resultView.clearPreview()
+        resultView.isHidden = true
+        editorContent?.isHidden = false
+        retryRequest = nil
+        wantsPlayback = true
+        hasAudio = false
         gifEstimate.stringValue = "Loading…"
         videoSize = .zero
         duration = 0
         preview.setVideoSize(.zero)
         source = url
-        exportStatus.stringValue = library.lastError ?? (exportTask == nil ? "" : "Finishing the previous export…")
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         player.pause()
@@ -231,6 +323,7 @@ final class Editor: NSWindowController {
         setPosition(0)
         selection.stringValue = "Loading…"
         updatePlaybackButton()
+        updateMuteButton()
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -243,19 +336,32 @@ final class Editor: NSWindowController {
                     return
                 }
                 let geometry = try await VideoGeometry.load(track)
+                let nominalFPS = Double((try? await track.load(.nominalFrameRate)) ?? 30)
+                let hasAudio = (try? await asset.loadTracks(withMediaType: .audio).isEmpty) == false
                 guard player.currentItem === item else { return }
                 guard length.isFinite, length > 0 else {
                     selection.stringValue = "Invalid video duration"
                     return
                 }
                 videoSize = geometry.size
+                self.hasAudio = hasAudio
+                muteAudio = saved.muteAudio ?? false
                 preview.setVideoSize(videoSize)
                 duration = length
                 timeline.reset(duration: length, start: saved.start, end: saved.end)
                 preview.restoreCrop(saved.crop)
-                formatPicker.selectedSegment = saved.format == "gif" ? 1 : 0
-                gifSize.selectItem(at: gifSizes.firstIndex(of: saved.gifSide) ?? gifSizes.firstIndex(of: 720)!)
-                gifFPS.selectItem(at: gifFrameRates.firstIndex(of: saved.gifFPS) ?? gifFrameRates.firstIndex(of: 12)!)
+                let format = VideoExport(rawValue: saved.format) ?? .mp4
+                formatPicker.selectItem(at: VideoExport.allCases.firstIndex(of: format) ?? 0)
+                sourceFPS = nominalFPS.isFinite && nominalFPS > 0 ? Int(min(240, nominalFPS.rounded())) : 30
+                exportFPS = boundedFPS(saved.exportFPS ?? (format == .gif ? saved.gifFPS : sourceFPS))
+                let longestSide = max(exportArea.width, exportArea.height)
+                exportScale = boundedScale(saved.exportScale ?? (format == .gif ? min(1, Double(saved.gifSide) / longestSide) : 1))
+                editPlugin = saved.editPlugin
+                loopOverride = saved.exportLoops
+                loopExport.state = (loopOverride ?? true) ? .on : .off
+                updateEditPluginButton()
+                reloadDestinations(preferred: saved.exportDestination)
+                refreshExportSize()
                 restoring = false
                 library.updateMetadata(entry.id, duration: length, size: videoSize)
                 setPosition(timeline.start)
@@ -268,9 +374,11 @@ final class Editor: NSWindowController {
                 generator.requestedTimeToleranceAfter = generator.requestedTimeToleranceBefore
                 hoverGenerator = generator
                 updateRange()
-                updatePlaybackButton()
+                updateMuteButton()
+                syncPlayback()
                 scheduleGIFEstimate()
                 refreshExportActions()
+                onReady?()
             } catch {
                 if player.currentItem === item {
                     selection.stringValue = "Could not load video"
@@ -279,27 +387,78 @@ final class Editor: NSWindowController {
         }
     }
 
-    @objc private func showHistory() { onShowHistory?() }
-
-    @objc private func libraryIssue() {
-        exportStatus.stringValue = library.lastError ?? ""
-        refreshExportActions()
-    }
+    @objc private func libraryIssue() { refreshExportActions() }
 
     private func persistEdits() {
         guard !restoring, duration > 0, let entryID else { return }
         library.updateSettings(entryID, EditSettings(start: timeline.start, end: timeline.end, crop: crop,
-            format: selectedFormat.rawValue, gifSide: gifSettings.longestSide, gifFPS: gifSettings.fps))
+            format: selectedFormat.rawValue, gifSide: gifSettings.longestSide, gifFPS: exportFPS,
+            muteAudio: muteAudio ? true : nil, exportScale: exportScale, exportFPS: exportFPS,
+            exportDestination: selectedDestination.key, editPlugin: editPlugin, exportLoops: loopOverride))
     }
 
     @objc private func resetCrop() { preview.resetCrop() }
 
-    private var gifSettings: GIFSettings {
-        GIFSettings(longestSide: gifSizes[gifSize.indexOfSelectedItem],
-                    fps: gifFrameRates[gifFPS.indexOfSelectedItem])
+    private var exportArea: CGSize { crop?.size ?? videoSize }
+
+    private var outputSize: ExportSize {
+        let area = exportArea
+        func dimension(_ value: CGFloat) -> Int {
+            let pixels = max(2, Int((value * exportScale).rounded()))
+            return selectedFormat.isAnimatedImage ? pixels : max(2, pixels - pixels % 2)
+        }
+        return ExportSize(width: dimension(area.width), height: dimension(area.height))
     }
 
-    @objc private func gifSettingsChanged() {
+    private func boundedScale(_ scale: Double) -> Double {
+        let area = exportArea
+        let shortest = max(min(area.width, area.height), 1)
+        return scale.isFinite ? min(1, max(2 / shortest, scale)) : 1
+    }
+
+    private func boundedFPS(_ value: Int) -> Int { min(max(1, sourceFPS), max(min(5, sourceFPS), value)) }
+
+    private func refreshExportSize() {
+        let size = outputSize
+        widthField.stringValue = duration > 0 ? String(size.width) : ""
+        heightField.stringValue = duration > 0 ? String(size.height) : ""
+        fpsField.stringValue = duration > 0 ? String(exportFPS) : ""
+        let selectedPercent = exportScale * 100
+        scalePicker.removeAllItems()
+        scalePicker.addItems(withTitles: scales.map { "\($0)%" })
+        if let index = scales.firstIndex(where: { abs(Double($0) - selectedPercent) < 0.001 }) {
+            scalePicker.selectItem(at: index)
+        } else {
+            scalePicker.addItem(withTitle: selectedPercent.formatted(.number.precision(.fractionLength(0...1))) + "%")
+            scalePicker.lastItem?.isEnabled = false
+            scalePicker.selectItem(at: scales.count)
+        }
+    }
+
+    private var gifSettings: GIFSettings {
+        GIFSettings(longestSide: max(outputSize.width, outputSize.height), fps: exportFPS,
+                    outputSize: outputSize, loops: loopExport.state == .on)
+    }
+
+    @objc private func exportNumberChanged(_ field: NSTextField) {
+        guard duration > 0 else { return }
+        if let value = Int(field.stringValue.trimmingCharacters(in: .whitespaces)) {
+            if field === fpsField {
+                exportFPS = boundedFPS(value)
+            } else {
+                let sourceSize = field === widthField ? exportArea.width : exportArea.height
+                exportScale = boundedScale(Double(value) / max(1, sourceSize))
+            }
+        }
+        refreshExportSize()
+        scheduleGIFEstimate()
+        persistEdits()
+    }
+
+    @objc private func scaleChanged() {
+        guard scales.indices.contains(scalePicker.indexOfSelectedItem) else { return }
+        exportScale = boundedScale(Double(scales[scalePicker.indexOfSelectedItem]) / 100)
+        refreshExportSize()
         scheduleGIFEstimate()
         persistEdits()
     }
@@ -330,90 +489,300 @@ final class Editor: NSWindowController {
         }
     }
 
-    private var selectedFormat: VideoExport { formatPicker.selectedSegment == 1 ? .gif : .mp4 }
+    private var selectedFormat: VideoExport {
+        VideoExport.allCases.indices.contains(formatPicker.indexOfSelectedItem)
+            ? VideoExport.allCases[formatPicker.indexOfSelectedItem] : .mp4
+    }
 
-    @objc private func formatChanged() {
-        refreshExportActions()
+    private var selectedDestination: Destination {
+        destinations.indices.contains(destinationPicker.indexOfSelectedItem)
+            ? destinations[destinationPicker.indexOfSelectedItem] : .disk
+    }
+
+    private func reloadDestinations(preferred: String? = nil) {
+        let key = preferred ?? selectedDestination.key
+        let services = KapPlugins.shared.services(.share).filter { $0.formats.contains(selectedFormat) }
+        destinations = [.disk, .clipboard, .application] + services.map { .plugin($0.id) }
+        destinationPicker.removeAllItems()
+        for title in ["Save to Disk", "Copy to Clipboard", "Open With…"] + services.map(\.title) {
+            destinationPicker.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        }
+        destinationPicker.selectItem(at: destinations.firstIndex { $0.key == key } ?? 0)
+    }
+
+    @objc private func destinationChanged() { persistEdits() }
+    @objc private func loopChanged() {
+        loopOverride = loopExport.state == .on
         scheduleGIFEstimate()
         persistEdits()
     }
 
-    @objc private func saveSelectedFormat() { save(selectedFormat) }
-
-    @objc private func copyResult() {
-        guard let result else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        exportStatus.stringValue = pasteboard.writeObjects([result as NSURL])
-            ? "Copied \(result.lastPathComponent)" : "Could not copy the file"
+    @objc private func pluginsChanged() {
+        reloadDestinations()
+        updateEditPluginButton()
+        persistEdits()
     }
 
-    @objc private func openResult() {
-        guard let result else { return }
-        if !NSWorkspace.shared.open(result) { exportStatus.stringValue = "Could not open the exported file" }
+    private func updateEditPluginButton() {
+        let service = KapPlugins.shared.service(editPlugin, kind: .edit)
+        editPlugin = service?.id
+        updateControl(editPluginButton, symbol: service == nil ? "plus" : "wand.and.stars",
+                      title: service.map { "Edit Plugin: " + $0.title } ?? "Add Edit Plugin")
     }
 
-    @objc private func cancel() {
-        exportTask?.cancel()
-        cancelExport.isEnabled = false
-        exportStatus.stringValue = "Canceling…"
+    @objc private func showEditPlugins() {
+        let menu = NSMenu()
+        let none = NSMenuItem(title: "None", action: #selector(pickEditPlugin(_:)), keyEquivalent: "")
+        none.target = self
+        none.state = editPlugin == nil ? .on : .off
+        menu.addItem(none)
+        for service in KapPlugins.shared.services(.edit) {
+            let item = NSMenuItem(title: service.title, action: #selector(pickEditPlugin(_:)), keyEquivalent: "")
+            item.representedObject = service.id
+            item.target = self
+            item.state = editPlugin == service.id ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let manage = NSMenuItem(title: "Manage Plugins…", action: #selector(managePlugins), keyEquivalent: "")
+        manage.target = self
+        menu.addItem(manage)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: editPluginButton.bounds.minY), in: editPluginButton)
+    }
+
+    @objc private func pickEditPlugin(_ item: NSMenuItem) {
+        editPlugin = item.representedObject as? String
+        updateEditPluginButton()
+        persistEdits()
+    }
+
+    @objc private func managePlugins() { KapPluginsWindow.shared.present() }
+
+    @objc private func formatChanged() {
+        reloadDestinations()
+        refreshExportSize()
+        refreshExportActions()
+        updateMuteButton()
+        scheduleGIFEstimate()
+        persistEdits()
+    }
+
+    @objc private func saveSelectedFormat() {
+        guard let source, duration > 0 else { return }
+        window?.makeFirstResponder(nil)
+        chooseDestination(ExportRequest(source: source, format: selectedFormat,
+            range: CMTimeRange(start: time(timeline.start), end: time(timeline.end)),
+            size: outputSize, fps: exportFPS, loops: loopExport.state == .on,
+            crop: crop, muteAudio: muteAudio,
+            destination: selectedDestination, editPlugin: editPlugin))
     }
 
     private func refreshExportActions() {
         let canExport = duration > 0 && exportTask == nil && !selectingDestination
-        formatPicker.isEnabled = duration > 0
-        gifSize.isEnabled = duration > 0
-        gifFPS.isEnabled = duration > 0
+        for control in [formatPicker, destinationPicker, editPluginButton, widthField, heightField, scalePicker, fpsField, loopExport] {
+            control.isEnabled = duration > 0
+        }
         exportButton.isEnabled = canExport
-        exportButton.title = "Export \(selectedFormat.rawValue.uppercased())"
-        gifSettingsRow?.isHidden = selectedFormat != .gif
-        resultActions.isHidden = result == nil
-        resultRow?.isHidden = exportStatus.stringValue.isEmpty
-        cancelExport.isHidden = exportTask == nil
-        cancelExport.isEnabled = exportTask != nil
+        loopExport.isHidden = !selectedFormat.isAnimatedImage
+        gifEstimate.isHidden = selectedFormat != .gif
+        editorNotice.stringValue = library.lastError ?? (exportTask != nil && resultView.isHidden ? "Finishing the previous export…" : "")
+        editorNotice.isHidden = editorNotice.stringValue.isEmpty
     }
 
-    private func save(_ format: VideoExport) {
-        guard let source, let window, duration > 0, exportTask == nil, !selectingDestination else { return }
-        let range = CMTimeRange(start: time(timeline.start), end: time(timeline.end))
-        let crop = crop
-        let settings = gifSettings
+    private func chooseDestination(_ request: ExportRequest) {
+        guard let window, let item = player.currentItem, exportTask == nil, !selectingDestination else { return }
         showHoverFrame(at: nil)
+        let filename = request.source.deletingPathExtension().lastPathComponent + "-edited." + request.format.fileExtension
+        let cacheDirectory = URL.cachesDirectory.appending(path: "Kap2/Exports/\(UUID().uuidString)", directoryHint: .isDirectory)
+        let cachedFile = cacheDirectory.appending(path: filename)
+        if request.destination == .application {
+            let panel = NSOpenPanel()
+            panel.title = "Open Export With"
+            panel.prompt = "Choose"
+            panel.directoryURL = URL(filePath: "/Applications")
+            panel.allowedContentTypes = [.applicationBundle]
+            panel.allowsMultipleSelection = false
+            selectingDestination = true
+            syncPlayback()
+            refreshExportActions()
+            panel.beginSheetModal(for: window) { [weak self] response in
+                guard let self else { return }
+                self.selectingDestination = false
+                if response == .OK, self.player.currentItem === item, let application = panel.url {
+                    self.export(request, to: cachedFile, application: application)
+                }
+                self.syncPlayback()
+                self.refreshExportActions()
+            }
+            return
+        }
+        guard request.destination == .disk else {
+            export(request, to: cachedFile)
+            return
+        }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [format.contentType]
+        panel.allowedContentTypes = [request.format.contentType]
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-edited." + format.rawValue
+        let defaultFolder = RecordingLibrary.recordingsDirectory
+        try? FileManager.default.createDirectory(at: defaultFolder, withIntermediateDirectories: true)
+        panel.directoryURL = lastExportDirectory ?? defaultFolder
+        panel.nameFieldStringValue = filename
         selectingDestination = true
+        syncPlayback()
         refreshExportActions()
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
             self.selectingDestination = false
-            if response == .OK, self.source == source, let destination = panel.url {
-                self.export(format, source: source, destination: destination, range: range, settings: settings, crop: crop)
+            if response == .OK, self.player.currentItem === item, let destination = panel.url {
+                self.lastExportDirectory = destination.deletingLastPathComponent()
+                self.export(request, to: destination)
             }
+            self.syncPlayback()
             self.refreshExportActions()
         }
     }
 
-    private func export(_ format: VideoExport, source: URL, destination: URL, range: CMTimeRange, settings: GIFSettings, crop: CGRect?) {
-        result = nil
-        exportStatus.stringValue = "Exporting \(format.rawValue.uppercased())…"
+    private func export(_ request: ExportRequest, to destination: URL, application: URL? = nil) {
+        retryRequest = request
+        showHoverFrame(at: nil)
+        editorContent?.isHidden = true
+        resultView.isHidden = false
+        resultView.begin(format: request.format)
+        syncPlayback()
+        let historyID = UUID()
+        let history = ExportHistory.shared
+        activeHistoryExport = historyID
+        history.begin(historyID, source: request.source, output: destination, format: request.format,
+            cancel: { [weak self] in
+                if self?.activeHistoryExport == historyID { self?.exportTask?.cancel() }
+            },
+            retry: { [weak self] in
+                guard let self, exportTask == nil, !selectingDestination else { return }
+                if source?.standardizedFileURL == request.source.standardizedFileURL {
+                    window?.makeKeyAndOrderFront(nil)
+                    chooseDestination(request)
+                } else {
+                    showRecording(request.source) { [weak self] in self?.chooseDestination(request) }
+                }
+            })
+        let progress: KapPluginHost.Progress = { [weak self] message, fraction in
+            self?.resultView.updateProgress(message, fraction)
+            let formatted = fraction.map { " · " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? ""
+            history.progress(historyID, detail: message + formatted)
+        }
         exportTask = Task {
             defer {
                 exportTask = nil
-                if self.source != source { exportStatus.stringValue = library.lastError ?? "" }
+                activeHistoryExport = nil
                 refreshExportActions()
             }
+            let folder = destination.deletingLastPathComponent()
+            let workspace = folder.appending(path: ".Kap2-edit-\(UUID().uuidString)", directoryHint: .isDirectory)
+            var completed = false
+            defer {
+                try? FileManager.default.removeItem(at: workspace)
+                if !completed, request.destination != .disk { try? FileManager.default.removeItem(at: folder) }
+            }
             do {
-                try await format.write(source: source, destination: destination, range: range, gifSettings: settings, crop: crop)
-                guard self.source == source else { return }
-                result = destination
-                exportStatus.stringValue = "Exported \(destination.lastPathComponent)"
+                try VideoExport.validateDestination(destination, for: request.source)
+                if request.destination != .disk {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
+                }
+                var source = request.source
+                var range = request.range
+                var crop = request.crop
+                if let service = KapPlugins.shared.service(request.editPlugin, kind: .edit) {
+                    try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false,
+                                                            attributes: [.posixPermissions: 0o700])
+                    let input = workspace.appending(path: "input.mp4")
+                    let edited = workspace.appending(path: "edited.mp4")
+                    try await VideoExport.mp4.write(source: source, destination: input, range: range, crop: crop,
+                                                      muteAudio: request.muteAudio, size: request.size, fps: request.fps)
+                    try await KapPlugins.shared.edit(service, input: input, output: edited, format: request.format,
+                        size: request.size, fps: request.fps, duration: range.duration.seconds,
+                        muteAudio: request.muteAudio, loops: request.loops, progress: progress)
+                    source = edited
+                    let asset = AVURLAsset(url: edited)
+                    let length = try await asset.load(.duration)
+                    guard length.seconds.isFinite, length.seconds > 0 else {
+                        throw KapPluginError("\(service.title) did not produce a playable MP4 file.")
+                    }
+                    range = CMTimeRange(start: .zero, duration: length)
+                    crop = nil
+                } else if request.editPlugin != nil {
+                    throw KapPluginError("The selected edit plugin is unavailable.")
+                }
+                try await request.format.write(source: source, destination: destination, range: range,
+                                                crop: crop,
+                                                muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
+                try Task.checkCancellation()
+                var status: String?
+                switch request.destination {
+                case .disk: break
+                case .clipboard:
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    guard pasteboard.writeObjects([destination as NSURL]) else {
+                        throw KapPluginError("Could not copy the exported file.")
+                    }
+                    status = "Copied to Clipboard"
+                case .application:
+                    if let application {
+                        let configuration = NSWorkspace.OpenConfiguration()
+                        _ = try await NSWorkspace.shared.open([destination], withApplicationAt: application,
+                                                               configuration: configuration)
+                        status = "Opened in \(application.deletingPathExtension().lastPathComponent)"
+                    }
+                case .plugin(let id):
+                    guard let service = KapPlugins.shared.service(id, kind: .share) else {
+                        throw KapPluginError("The selected share plugin is unavailable.")
+                    }
+                    let exportSource = source
+                    let exportRange = range
+                    let exportCrop = crop
+                    var alternatives: [VideoExport: Task<URL, Error>] = [:]
+                    defer { alternatives.values.forEach { $0.cancel() } }
+                    try await KapPlugins.shared.share(service, file: destination, format: request.format,
+                        progress: progress) { alternate in
+                        if alternate == request.format { return destination }
+                        if let converted = alternatives[alternate] { return try await converted.value }
+                        let target = folder.appending(path: alternate.rawValue, directoryHint: .isDirectory)
+                        let converted = Task {
+                            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                            let alternateFile = target.appending(path: destination.deletingPathExtension().lastPathComponent)
+                                .appendingPathExtension(alternate.fileExtension)
+                            try await alternate.write(source: exportSource, destination: alternateFile, range: exportRange,
+                                crop: exportCrop, muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
+                            return alternateFile
+                        }
+                        alternatives[alternate] = converted
+                        return try await converted.value
+                    }
+                    status = "Completed · \(service.title)"
+                }
+                completed = true
+                history.finish(historyID, status: .completed, detail: status)
+                if !resultView.isHidden { resultView.show(destination, format: request.format, status: status) }
             } catch {
-                guard self.source == source else { return }
-                exportStatus.stringValue = Task.isCancelled ? "Export canceled" : "Export failed. \(error.localizedDescription)"
+                let canceled = Task.isCancelled || error is CancellationError
+                history.finish(historyID, status: canceled ? .canceled : .failed,
+                               detail: canceled ? nil : error.localizedDescription)
+                if !resultView.isHidden {
+                    resultView.fail(canceled ? "Export canceled" : "Export failed. \(error.localizedDescription)")
+                }
             }
         }
+    }
+
+    private func backToEditing() {
+        exportTask?.cancel()
+        retryRequest = nil
+        resultView.clearPreview()
+        resultView.isHidden = true
+        editorContent?.isHidden = false
+        refreshExportActions()
+        syncPlayback()
     }
 
     private func setupHoverPreview() {
@@ -463,7 +832,14 @@ final class Editor: NSWindowController {
         }
     }
 
-    @objc private func windowLostFocus() { showHoverFrame(at: nil) }
+    @objc private func windowLostFocus() {
+        showHoverFrame(at: nil)
+        player.pause()
+        resultView.pause()
+        updatePlaybackButton()
+    }
+
+    @objc private func windowGainedFocus() { syncPlayback() }
 
     @objc private func windowClosing() {
         persistEdits()
@@ -471,6 +847,7 @@ final class Editor: NSWindowController {
         estimateTask?.cancel()
         showHoverFrame(at: nil)
         player.pause()
+        resultView.pause()
         updatePlaybackButton()
     }
 
@@ -481,8 +858,6 @@ final class Editor: NSWindowController {
     }
 
     private func editTimeline(_ part: EditorTimeline.Part, seconds: Double) {
-        player.pause()
-        updatePlaybackButton()
         if part != .playhead {
             updateRange()
             scheduleGIFEstimate()
@@ -498,27 +873,51 @@ final class Editor: NSWindowController {
     }
 
     private func updatePlaybackButton() {
-        let playing = player.rate != 0
-        let title = playing ? "Pause" : "Play Selection"
-        playback.image = NSImage(systemSymbolName: playing ? "pause.fill" : "play.fill", accessibilityDescription: title)
-        playback.imagePosition = .imageOnly
-        playback.setAccessibilityLabel(title)
+        updateControl(playback, symbol: player.rate != 0 ? "pause.fill" : "play.fill",
+                      title: player.rate != 0 ? "Pause" : "Play Selection")
         playback.isEnabled = duration > 0
     }
 
     @objc private func togglePlayback() {
         guard duration > 0 else { return }
-        if player.rate != 0 {
+        wantsPlayback.toggle()
+        syncPlayback()
+    }
+
+    private func syncPlayback(rewind: Bool = false) {
+        if wantsPlayback, duration > 0, window?.isKeyWindow == true, timeline.draggedPart == nil,
+           resultView.isHidden, !selectingDestination {
+            let current = player.currentTime().seconds
+            if rewind || !current.isFinite || current < timeline.start - 0.02 || current >= timeline.end {
+                seek(to: timeline.start)
+            }
+            player.play()
+        } else {
             player.pause()
-            updatePlaybackButton()
-            return
         }
-        let current = player.currentTime().seconds
-        if !current.isFinite || current < timeline.start || current >= timeline.end - 0.02 {
-            player.seek(to: time(timeline.start), toleranceBefore: .zero, toleranceAfter: .zero)
-        }
-        player.play()
         updatePlaybackButton()
+    }
+
+    @objc private func toggleMute() {
+        muteAudio.toggle()
+        updateMuteButton()
+        persistEdits()
+    }
+
+    private func updateMuteButton() {
+        player.isMuted = muteAudio || selectedFormat.isAnimatedImage
+        let quiet = !hasAudio || player.isMuted
+        let title = selectedFormat.isAnimatedImage ? "\(selectedFormat.title) Has No Audio"
+            : !hasAudio ? "No Audio" : quiet ? "Unmute Audio" : "Mute Audio"
+        updateControl(mute, symbol: quiet ? "speaker.slash" : "speaker.wave.2", title: title)
+        mute.isEnabled = hasAudio && !selectedFormat.isAnimatedImage
+    }
+
+    private func updateControl(_ button: NSButton, symbol: String, title: String) {
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        button.imagePosition = .imageOnly
+        button.setAccessibilityLabel(title)
+        button.toolTip = title
     }
 
     private func seek(to seconds: Double) {
@@ -536,6 +935,25 @@ final class Editor: NSWindowController {
 }
 
 @MainActor
+private final class EditorWindow: NSWindow {
+    var onSpace: (() -> Bool)?
+    var onEscape: (() -> Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, attachedSheet == nil,
+           event.modifierFlags.intersection([.control, .option, .command, .shift]).isEmpty {
+            let action: (() -> Bool)? = switch Int(event.keyCode) {
+            case kVK_Space: onSpace
+            case kVK_Escape: onEscape
+            default: nil
+            }
+            if let action, event.isARepeat || action() { return }
+        }
+        super.sendEvent(event)
+    }
+}
+
+@MainActor
 private final class HoverPreviewStack: Kap2SurfaceStack {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -548,6 +966,7 @@ private final class EditorTimeline: NSView {
 
     var onEdit: ((Part, Double) -> Void)?
     var onHover: ((Double?) -> Void)?
+    var onDrag: ((Part, Bool) -> Void)?
     private(set) var start = 0.0
     private(set) var end = 0.0
     private(set) var draggedPart: Part?
@@ -661,6 +1080,11 @@ private final class EditorTimeline: NSView {
         } else {
             draggedPart = .playhead
             dragOffset = 0
+        }
+        if let draggedPart {
+            onDrag?(draggedPart, true)
+        }
+        if draggedPart == .playhead {
             edit(.playhead, to: seconds(at: point))
         }
     }
@@ -671,7 +1095,9 @@ private final class EditorTimeline: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let part = draggedPart
         draggedPart = nil
+        if let part { onDrag?(part, false) }
         if bounds.contains(convert(event.locationInWindow, from: nil)) {
             mouseMoved(with: event)
         }
@@ -716,7 +1142,7 @@ private final class EditorTimeline: NSView {
             end = max(seconds, min(duration, start + minimum))
             position = end
         case .playhead:
-            position = seconds
+            position = max(start, min(end, seconds))
         }
         onEdit?(part, position)
     }

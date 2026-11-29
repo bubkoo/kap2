@@ -81,7 +81,6 @@ final class Recorder {
 
     private lazy var editor: Editor = {
         let editor = Editor()
-        editor.onShowHistory = { [weak self] in self?.showHistory() }
         editor.onImport = { [weak self] urls in self?.importRecordings(urls) }
         return editor
     }()
@@ -96,6 +95,7 @@ final class Recorder {
     private var discardHistoryOnQuit = false
     private var picker: RegionPicker?
     private var session: Session?
+    private var pluginCleanup: Task<Void, Never>?
     private let recent = RecentCaptureTarget()
     private var preparation: Task<Void, Never>?
     private var committingSelection = false
@@ -204,7 +204,7 @@ final class Recorder {
         session.segment = segment
         publishState()
         watchTransition(session, segment: segment)
-        Task {
+        session.startTask = Task {
             do {
                 try await startCapture(session, segment: segment)
             } catch {
@@ -215,27 +215,70 @@ final class Recorder {
     }
 
     private func startCapture(_ session: Session, segment: CaptureSegment) async throws {
+        let target = session.target
+        let audio = session.audio
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard self.session === session, session.segment === segment else { return }
         guard session.phase == .starting || session.phase == .resuming else { return }
-        guard let source = session.target.resolve(in: content) else {
-            switch session.target {
+        guard let source = target.resolve(in: content) else {
+            switch target {
             case .display: throw CaptureError.displayUnavailable
             case .window: throw CaptureError.windowUnavailable
             }
         }
         let filter: SCContentFilter
         let config = SCStreamConfiguration()
-        let rect: CGRect?
+        var rect: CGRect?
+        let display: SCDisplay?
         switch source {
-        case let .display(display, selection):
+        case let .display(selected, selection):
             let ownApps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-            filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+            filter = SCContentFilter(display: selected, excludingApplications: ownApps, exceptingWindows: [])
+            display = selected
             rect = selection
         case let .window(window):
             filter = SCContentFilter(desktopIndependentWindow: window)
             config.ignoreShadowsSingleWindow = true
+            display = nil
             rect = nil
+        }
+        let bounds = CGRect(origin: .zero, size: display?.frame.size ?? filter.contentRect.size)
+        if session.phase == .starting {
+            let selection = rect ?? bounds
+            let apertureArea = ["x": selection.minX, "y": bounds.height - selection.maxY,
+                                "width": selection.width, "height": selection.height]
+            session.pluginOptions = ["fps": 30.0, "cropArea": apertureArea, "showCursor": true,
+                                     "highlightClicks": false, "screenId": display?.displayID ?? CGMainDisplayID()]
+            if audio.contains(.microphone) {
+                session.pluginOptions["audioDeviceId"] = AVCaptureDevice.default(for: .audio)?.uniqueID
+            }
+            let services = KapPlugins.shared.enabledServices
+            if !services.isEmpty {
+                await pluginCleanup?.value
+                guard self.session === session, session.phase == .starting else { return }
+            }
+            for service in services {
+                try recovery.setPluginState(session.id, service: service.id, data: Data("{}".utf8))
+                session.plugins.append(service)
+                do {
+                    let result = try await KapPlugins.shared.record(service, hook: "willStartRecording",
+                        session: session.id, options: session.pluginOptions)
+                    guard self.session === session, session.phase == .starting else { return }
+                    session.pluginOptions = result["apertureOptions"] as? [String: Any] ?? session.pluginOptions
+                    try persistPluginState(result, service: service, session: session.id)
+                    try applyPluginName(result, session: session.id)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    captureLog.error("Recording plugin \(service.title, privacy: .public) failed to prepare.")
+                }
+            }
+        }
+        let options = session.pluginOptions
+        if display != nil, let area = options["cropArea"] as? [String: Double],
+           let x = area["x"], let y = area["y"], let width = area["width"], let height = area["height"],
+           [x, y, width, height].allSatisfy(\.isFinite) {
+            let candidate = CGRect(x: x, y: bounds.height - (y + height), width: width, height: height)
+            if candidate != bounds, (rect ?? bounds).contains(candidate), AreaGeometry.isRecordable(candidate) { rect = candidate }
         }
         if let rect { config.sourceRect = rect }
         let size = rect?.size ?? filter.contentRect.size
@@ -246,17 +289,31 @@ final class Recorder {
         )
         session.pixelSize = pixelSize
         (config.width, config.height) = pixelSize
-        config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        config.showsCursor = true
-        config.capturesAudio = session.audio.contains(.system)
-        config.captureMicrophone = session.audio.contains(.microphone)
+        let requestedFPS = min(60, max(1, options["fps"] as? Double ?? 30))
+        config.minimumFrameInterval = CMTime(seconds: 1 / requestedFPS, preferredTimescale: 60_000)
+        config.showsCursor = options["showCursor"] as? Bool ?? true
+        if options["highlightClicks"] as? Bool == true {
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+            config.showMouseClicks = true
+        }
+        config.capturesAudio = audio.contains(.system)
+        config.captureMicrophone = audio.contains(.microphone)
+        if config.captureMicrophone, let id = options["audioDeviceId"] as? String {
+            let inputs = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified)
+            if inputs.devices.contains(where: { $0.isConnected && $0.uniqueID == id }) {
+                config.microphoneCaptureDeviceID = id
+            }
+        }
         config.excludesCurrentProcessAudio = true
 
         let configuration = SCRecordingOutputConfiguration()
+        if session.phase == .starting { try recovery.setCaptureFrameRate(Int(requestedFPS.rounded()), for: session.id) }
         let url = try recovery.beginPart(session.id)
         configuration.outputURL = url
         configuration.outputFileType = .mp4
-        configuration.videoCodecType = .h264
+        configuration.videoCodecType = options["videoCodec"] as? String == "hevc"
+            && configuration.availableVideoCodecTypes.contains(.hevc) ? .hevc : .h264
         let delegate = CaptureDelegate(sessionID: session.id, segmentID: segment.id)
         let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
         let output = SCRecordingOutput(configuration: configuration, delegate: delegate)
@@ -352,11 +409,11 @@ final class Recorder {
         }
     }
 
-    private func watchTransition(_ session: Session, segment: CaptureSegment) {
+    private func watchTransition(_ session: Session, segment: CaptureSegment?) {
         session.watchdog?.cancel()
         session.watchdog = Task { [weak self, weak session, weak segment] in
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            guard let self, let session, let segment,
+            guard let self, let session,
                   self.session === session, session.segment === segment,
                   session.phase != .recording, session.phase != .paused else { return }
             session.delayed = true
@@ -387,7 +444,10 @@ final class Recorder {
         if session.isClosing {
             requestStop(session, segment: segment)
         } else if session.phase == .starting || session.phase == .resuming {
-            if session.phase == .starting { recent.remember(session.target) }
+            if session.phase == .starting {
+                recent.remember(session.target)
+                startPluginHooks(session)
+            }
             session.watchdog?.cancel()
             _ = transition(session, to: .recording)
         }
@@ -441,7 +501,23 @@ final class Recorder {
     }
 
     private func saveRecording(_ session: Session) {
-        release(session)
+        session.startTask?.cancel()
+        guard let hooks = stopPluginHooks(session, applyName: true) else {
+            publishRecording(session)
+            return
+        }
+        // A stop hook can still name the recording. Keep the capture lease until
+        // its result has been written to the recovery journal.
+        watchTransition(session, segment: nil)
+        Task {
+            await hooks.value
+            guard self.session === session else { return }
+            publishRecording(session)
+        }
+    }
+
+    private func publishRecording(_ session: Session) {
+        release(session, stopPlugins: false)
         do { try recovery.save(session.id) }
         catch {
             quitWhenSaved = false
@@ -470,11 +546,66 @@ final class Recorder {
         publishState()
     }
 
-    private func release(_ session: Session) {
+    private func release(_ session: Session, stopPlugins: Bool = true) {
         session.watchdog?.cancel()
+        if session.segment == nil { session.startTask?.cancel() }
+        if stopPlugins { stopPluginHooks(session) }
         self.session = nil
         recovery.endCapture(session.id)
         publishState()
+    }
+
+    private func pluginDestination(_ name: String, id: UUID) -> URL? {
+        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:"))
+        let clean = name.components(separatedBy: forbidden).joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        return recordingsDirectory.appending(path: "\(String(clean.prefix(80)))-\(id.uuidString.prefix(8)).mp4")
+    }
+
+    private func applyPluginName(_ result: [String: Any], session: UUID) throws {
+        guard let name = result["name"] as? String, let destination = pluginDestination(name, id: session) else { return }
+        try recovery.setCaptureDestination(destination, for: session)
+    }
+
+    private func persistPluginState(_ result: [String: Any], service: KapPluginService, session: UUID) throws {
+        let state = result["persistedState"] as? [String: Any] ?? [:]
+        try recovery.setPluginState(session, service: service.id, data: JSONSerialization.data(withJSONObject: state))
+    }
+
+    private func startPluginHooks(_ session: Session) {
+        guard !session.plugins.isEmpty else { return }
+        session.pluginTask = Task {
+            for service in session.plugins {
+                do {
+                    let result = try await KapPlugins.shared.record(service, hook: "didStartRecording",
+                        session: session.id, options: session.pluginOptions)
+                    try persistPluginState(result, service: service, session: session.id)
+                } catch {
+                    captureLog.error("Recording plugin \(service.title, privacy: .public) failed at start.")
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    private func stopPluginHooks(_ session: Session, applyName: Bool = false) -> Task<Void, Never>? {
+        guard !session.plugins.isEmpty else { return nil }
+        let hooks = Task {
+            await session.pluginTask?.value
+            for service in session.plugins.reversed() {
+                do {
+                    let result = try await KapPlugins.shared.record(service, hook: "didStopRecording",
+                        session: session.id, options: session.pluginOptions)
+                    if applyName { try applyPluginName(result, session: session.id) }
+                    try recovery.setPluginState(session.id, service: service.id, data: nil)
+                } catch {
+                    captureLog.error("Recording plugin \(service.title, privacy: .public) failed at stop.")
+                }
+            }
+            await KapPlugins.shared.forgetRecording(session.id)
+        }
+        pluginCleanup = hooks
+        return hooks
     }
 
     private func transition(_ session: Session, to phase: RecoveryRecording.Phase) -> Bool {
@@ -511,6 +642,23 @@ final class Recorder {
         for record in recovery.pendingHistory {
             if let output = record.output, (try? RecoveryFileStamp(output.url)) == output.stamp {
                 addToHistory(output.url, recording: record.id)
+            }
+        }
+        if !recovery.pendingPluginCleanup.isEmpty {
+            pluginCleanup = Task {
+                for record in recovery.pendingPluginCleanup {
+                    for (id, data) in record.pluginStates ?? [:] {
+                        guard let service = KapPlugins.shared.service(id, kind: .record) else { continue }
+                        do {
+                            let state = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                            _ = try await KapPlugins.shared.record(service, hook: "cleanUp", session: record.id,
+                                                                  options: [:], persistedState: state)
+                            try recovery.setPluginState(record.id, service: id, data: nil)
+                        } catch {
+                            captureLog.error("Recording plugin \(service.title, privacy: .public) failed to recover.")
+                        }
+                    }
+                }
             }
         }
         publishState()
@@ -570,6 +718,7 @@ final class Recorder {
     func showHistory() { history.present() }
     func importRecordings(_ urls: [URL]) { history.importFiles(urls) }
     func chooseVideo() { history.chooseFiles() }
+    func openOriginal(_ url: URL) { editor.showRecording(url) }
     func quit() { requestExit?() }
     func dismissPicker() {
         if let picker { picker.finish(nil) }
@@ -655,6 +804,10 @@ private final class Session {
     var pixelSize: (Int, Int)?
     var segment: CaptureSegment?
     var watchdog: Task<Void, Never>?
+    var startTask: Task<Void, Never>?
+    var pluginTask: Task<Void, Never>?
+    var plugins: [KapPluginService] = []
+    var pluginOptions: [String: Any] = [:]
     var delayed = false
     private var beganRecording: ContinuousClock.Instant?
     private var completedDuration = Duration.zero

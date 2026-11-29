@@ -14,13 +14,27 @@ Open **Preferences…** from the right-click menu or the toolbar’s **More Opti
 
 ## Edit and export
 
-Use the timeline's two handles to trim time; drag the preview's crop handles to select the picture area. Choose **MP4** or **GIF** and click **Export MP4** or **Export GIF**. GIF options include longest side, frame rate and an estimated file size. The exported file can be copied or opened from the editor. The original video is preserved.
+Playback loops over the selected time range while the editor is in focus. Press Space to play or pause, hover the timeline to preview a frame, and use the two handles to trim time. Drag the preview's crop handles to select the picture area. Use the speaker control to mute preview and export audio.
 
-Open **Recording History** from Preferences, the menu bar or the editor to browse thumbnails, durations and dates. Click **Edit** to reopen a recording. Time trim, picture crop, export format and GIF settings are saved separately for each video and restored after restarting Kap2. Existing MP4 recordings in `~/Movies/Kap2` are discovered automatically.
+Set the output size using either linked pixel field or a percentage preset, then set the frame rate. Choose MP4 (H.264, H.265 or AV1), WebM, GIF or APNG. GIF shows an estimated file size, and **Loop** controls playback repetition for GIF and APNG. Choose **Save to Disk**, **Copy to Clipboard**, **Open With…**, or an installed share plugin, then click **Convert**. The result offers actions to copy, open and reveal the file. **Back to Editing** or Esc returns to the original recording with the same settings. Press Esc during an export to cancel it.
+
+The menu bar’s **Export History** lists conversion outcomes and provides actions for the exported file or the original recording.
+
+AV1, WebM and APNG use FFmpeg with SVT-AV1, VP9 and APNG encoders. Kap2 checks the bundled tools directory, PATH and the usual Homebrew locations.
+
+Open **Recording History** from Preferences or the menu bar to browse thumbnails, durations and dates. Click **Edit** to reopen a recording. Time trim, picture crop, export format and GIF settings are saved separately for each video and restored after restarting Kap2. Existing MP4 recordings in `~/Movies/Kap2` are discovered automatically.
 
 Choose **Open Video…** from the menu bar or drop an MP4 from Finder onto the menu bar icon, Preferences, history window or editor to add it to history and open it. Imported videos stay in their original location; keep the source files available. Kap2 stores file bookmarks to follow moves when macOS can resolve them, and reports unavailable or unreadable files without discarding saved edits.
 
 History and editing settings are stored in `~/Library/Application Support/Kap2/history.json`. A detected source-file replacement resets its previous editing settings. An unreadable settings file is preserved and reported instead of silently overwritten.
+
+## Plugins
+
+Open **Plugins…** from the menu bar, Preferences or the editor’s **+** menu. **Discover** lists Kap plugins from npm, and **Installed** shows the packages on this Mac. Each row shows its version and description, with a switch for installation and a configuration button when settings are available. The configuration sheet uses each plugin’s schema and offers a JSON editor for advanced settings. You can also import a prepared package folder or install by package name.
+
+Plugins run with Node.js 20 or newer, and registry installation also requires npm. The editor exposes edit services through **+** and share services through the destination picker. Toggle installed recording services from the plugin row or **More Options**.
+
+Kap2 implements the [Kap service interface](https://github.com/wulkano/kap/blob/c42692fa63ac71ed192e01684beb78a1b864aa88/docs/plugins.md), including the recording lifecycle and persisted cleanup state. Plugins that rely on Electron windows, private Aperture APIs or hardcoded OAuth callbacks may require changes. Kap2 receives plugin callbacks at `kap2://plugins/<package>/<callback>`.
 
 ## Recover an interrupted recording
 

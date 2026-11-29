@@ -58,7 +58,10 @@ unsafe extern "C" {
     fn kap2_set_appearance_callback(callback: extern "C" fn(i32));
     fn kap2_choose_video();
     fn kap2_show_history();
+    fn kap2_show_plugins();
+    fn kap2_center_preferences_title(window: *mut std::ffi::c_void);
     fn kap2_import_recordings(encoded: *const std::ffi::c_char);
+    fn kap2_accept_plugin_link(url: *const std::ffi::c_char);
     fn kap2_initialize_recovery();
     fn kap2_show_recovery();
     fn kap2_can_quit() -> bool;
@@ -111,6 +114,12 @@ fn show_history(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn show_plugins(app: tauri::AppHandle) -> Result<(), String> {
+    app.run_on_main_thread(|| unsafe { kap2_show_plugins() })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn show_recovery(app: tauri::AppHandle) -> Result<(), String> {
     app.run_on_main_thread(|| unsafe { kap2_show_recovery() })
         .map_err(|error| error.to_string())
@@ -139,6 +148,7 @@ pub fn run() {
             set_appearance,
             choose_video,
             show_history,
+            show_plugins,
             show_recovery
         ])
         .on_webview_event(|webview, event| {
@@ -155,6 +165,11 @@ pub fn run() {
         .setup(|app| {
             app.set_activation_policy(ActivationPolicy::Accessory);
             let _ = APP.set(app.handle().clone());
+            if let Some(window) = app.get_webview_window("main") {
+                if let Ok(native) = window.ns_window() {
+                    unsafe { kap2_center_preferences_title(native) };
+                }
+            }
             unsafe {
                 kap2_set_quit_callback(request_exit);
                 kap2_set_appearance_callback(update_appearance);
@@ -180,6 +195,11 @@ pub fn run() {
             ..
         } => show_preferences(),
         tauri::RunEvent::Opened { urls, .. } => {
+            for url in urls.iter().filter(|url| url.scheme() == "kap2") {
+                if let Ok(value) = std::ffi::CString::new(url.as_str()) {
+                    unsafe { kap2_accept_plugin_link(value.as_ptr()) }
+                }
+            }
             let files: Vec<_> = urls
                 .into_iter()
                 .filter_map(|url| url.to_file_path().ok())

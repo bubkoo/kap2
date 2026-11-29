@@ -1,10 +1,11 @@
 import AVFoundation
 
 enum RecordingJoin {
-    static func write(_ segments: [URL], to destination: URL,
+    static func write(_ segments: [URL], to destination: URL, preferredFrameRate: Int? = nil,
                       progress: @escaping @Sendable (Double) async -> Void = { _ in }) async throws {
         let composition = AVMutableComposition()
         var cursor = CMTime.zero
+        var frameRate: Float = 30
         var destinationTracks: [AVMediaType: [AVMutableCompositionTrack]] = [:]
         for url in segments {
             let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -12,6 +13,10 @@ enum RecordingJoin {
             let video = try await asset.loadTracks(withMediaType: .video)
             guard duration.isNumeric, duration > .zero, !video.isEmpty else {
                 throw JoinError.invalidSegment
+            }
+            if preferredFrameRate == nil, let track = video.first,
+               let rate = try? await track.load(.nominalFrameRate), rate.isFinite {
+                frameRate = max(frameRate, min(240, rate))
             }
             let audio = try await asset.loadTracks(withMediaType: .audio)
             let segmentRange = CMTimeRange(start: .zero, duration: duration)
@@ -45,7 +50,8 @@ enum RecordingJoin {
         }
         // Explicit processing prevents compressed preroll and AAC padding from crossing joins.
         let video = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: composition)
-        video.frameDuration = CMTime(value: 1, timescale: 30)
+        let rate = preferredFrameRate ?? Int(frameRate.rounded())
+        video.frameDuration = CMTime(value: 1, timescale: CMTimeScale(min(240, max(1, rate))))
         video.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
         writer.videoComposition = video
         let mix = AVMutableAudioMix()

@@ -3,6 +3,11 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     let sources = [
         "native/Appearance.swift",
+        "native/WindowTitle.swift",
+        "native/ExternalTool.swift",
+        "native/KapPlugins.swift",
+        "native/KapPluginsWindow.swift",
+        "native/KapPluginConfigSheet.swift",
         "native/CaptureTarget.swift",
         "native/AreaGeometry.swift",
         "native/RegionPicker.swift",
@@ -13,6 +18,8 @@ fn main() {
         "native/RecorderMenu.swift",
         "native/RecordingJoin.swift",
         "native/Editor.swift",
+        "native/ExportResultView.swift",
+        "native/ExportHistory.swift",
         "native/RecordingLibrary.swift",
         "native/RecordingRecovery.swift",
         "native/RecoveryWindow.swift",

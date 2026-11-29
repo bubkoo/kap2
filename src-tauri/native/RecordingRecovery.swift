@@ -59,13 +59,15 @@ struct RecoveryRecording: Codable, Identifiable, Sendable {
     var version = 1
     let id: UUID
     let createdAt: Date
-    let destination: URL
+    var destination: URL
     var phase = Phase.starting
     var parts: [Part] = []
     var issue: String?
     var attempt: Attempt?
     var output: Output?
     var addedToHistory: Bool?
+    var pluginStates: [String: Data]?
+    var captureFrameRate: Int?
 
     var completedCount: Int { parts.filter(\.finished).count }
     var unfinishedCount: Int { parts.count - completedCount }
@@ -131,17 +133,18 @@ final class RecordingRecovery {
     private var jobs: [UUID: Task<Void, Never>] = [:]
     private var lastAdvance: [UUID: ContinuousClock.Instant] = [:]
     private let stallAfter: Duration
-    private let writer: Writer
+    private let writer: Writer?
 
     var isSaving: Bool { !jobs.isEmpty }
     var pending: [RecoveryRecording] { records.values.filter(\.needsAttention).sorted { $0.createdAt > $1.createdAt } }
     var hasInterruptedRecordings: Bool { records.values.contains { $0.output == nil } }
     var pendingHistory: [RecoveryRecording] { records.values.filter { $0.output != nil && $0.addedToHistory != true } }
+    var pendingPluginCleanup: [RecoveryRecording] { records.values.filter { $0.pluginStates?.isEmpty == false } }
     func isSaving(_ id: UUID) -> Bool { jobs[id] != nil }
     func folder(_ id: UUID) -> URL { directory.appending(path: id.uuidString, directoryHint: .isDirectory) }
 
     init(directory: URL = RecordingRecovery.directory, stallAfter: Duration = .seconds(30),
-         writer: @escaping Writer = RecordingRecovery.write) {
+         writer: Writer? = nil) {
         self.directory = directory
         self.stallAfter = stallAfter
         self.writer = writer
@@ -196,6 +199,25 @@ final class RecordingRecovery {
 
     func setPhase(_ id: UUID, _ phase: RecoveryRecording.Phase, issue: String? = nil) throws {
         try update(id) { $0.phase = phase; $0.issue = issue }
+    }
+
+    func setPluginState(_ id: UUID, service: String, data: Data?) throws {
+        try update(id) {
+            var states = $0.pluginStates ?? [:]
+            states[service] = data
+            $0.pluginStates = states.isEmpty ? nil : states
+        }
+    }
+
+    func setCaptureDestination(_ url: URL, for id: UUID) throws {
+        guard activeCaptureID == id, let record = records[id],
+              record.parts.isEmpty || record.phase == .stopping else { return }
+        try update(id) { $0.destination = url }
+    }
+
+    func setCaptureFrameRate(_ frameRate: Int, for id: UUID) throws {
+        guard activeCaptureID == id, records[id]?.parts.isEmpty == true else { return }
+        try update(id) { $0.captureFrameRate = frameRate }
     }
 
     func report(_ id: UUID, _ message: String) {
@@ -264,7 +286,14 @@ final class RecordingRecovery {
                 try FileManager.default.createDirectory(at: stagingFolder, withIntermediateDirectories: false,
                                                         attributes: [.posixPermissions: 0o700])
                 ownsStaging = true
-                try await writer(snapshot.urls, staging) { value in await self.advance(id, attempt: attemptID, value: value) }
+                let reportProgress: @Sendable (Double) async -> Void = { value in
+                    await self.advance(id, attempt: attemptID, value: value)
+                }
+                if let writer {
+                    try await writer(snapshot.urls, staging, reportProgress)
+                } else {
+                    try await Self.write(snapshot.urls, staging, reportProgress, frameRate: record.captureFrameRate)
+                }
                 try Task.checkCancellation()
                 for (url, stamp) in zip(snapshot.urls, snapshot.stamps) {
                     guard try RecoveryFileStamp(url) == stamp else { throw RecoveryError.changedSource }
@@ -445,8 +474,9 @@ final class RecordingRecovery {
     }
 
     nonisolated static func write(_ sources: [URL], _ destination: URL,
-                                  _ progress: @escaping @Sendable (Double) async -> Void) async throws {
-        if sources.count == 1 {
+                                  _ progress: @escaping @Sendable (Double) async -> Void,
+                                  frameRate: Int? = nil) async throws {
+        if sources.count == 1, try await canReuseSegment(sources[0], frameRate: frameRate) {
             try await Task.detached(priority: .utility) {
                 try Task.checkCancellation()
                 if link(sources[0].path, destination.path) != 0 {
@@ -454,7 +484,15 @@ final class RecordingRecovery {
                 }
             }.value
         } else {
-            try await RecordingJoin.write(sources, to: destination, progress: progress)
+            try await RecordingJoin.write(sources, to: destination, preferredFrameRate: frameRate, progress: progress)
         }
+    }
+
+    private nonisolated static func canReuseSegment(_ url: URL, frameRate: Int?) async throws -> Bool {
+        guard let frameRate, frameRate > 30 else { return true }
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { return false }
+        let actual = try await track.load(.nominalFrameRate)
+        return abs(actual - Float(frameRate)) < 0.25
     }
 }

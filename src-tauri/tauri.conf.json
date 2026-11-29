@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Kap2 Preferences",
+        "title": "Preferences",
         "width": 364,
         "height": 324,
         "visible": false,
@@ -30,6 +30,9 @@
     "targets": [
       "app"
     ],
+    "resources": {
+      "resources/kap-plugin-host.cjs": "kap-plugin-host.cjs"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

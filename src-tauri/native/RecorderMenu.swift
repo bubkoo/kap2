@@ -26,7 +26,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
 
     private enum Action: Int {
         case prepare, pause, stop, preferences, systemAudio, microphone, openVideo,
-             history, recovery, folder, quit
+             history, recovery, folder, quit, plugins, toggleRecordPlugin, exportHistory
     }
 
     private override init() {
@@ -149,6 +149,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             }
             if !applicationMenu { menu.addItem(item("Preferences…", .preferences, key: ",")) }
             menu.addItem(.separator())
+            addPluginOptions(to: menu)
             let audio = kap2AudioPreferences()
             let system = item("System Audio", .systemAudio)
             system.state = audio & 1 == 0 ? .off : .on
@@ -158,6 +159,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             menu.addItem(microphone)
             menu.addItem(.separator())
             if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
+            menu.addItem(item("Export History", .exportHistory))
             menu.addItem(item("Recording History", .history))
             menu.addItem(item("Recording Recovery", .recovery))
             menu.addItem(item("Open Recordings Folder", .folder))
@@ -172,6 +174,28 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         if !applicationMenu {
             menu.addItem(.separator())
             menu.addItem(item("Quit Kap2", .quit, key: "q"))
+        }
+    }
+
+    private func addPluginOptions(to menu: NSMenu) {
+        let plugins = KapPlugins.shared
+        let services = plugins.services(.record)
+        if services.isEmpty {
+            menu.addItem(item("Plugins…", .plugins))
+        } else {
+            let pluginsItem = NSMenuItem(title: "Plugins", action: nil, keyEquivalent: "")
+            let choices = NSMenu()
+            choices.autoenablesItems = false
+            for service in services {
+                let choice = item(service.title, .toggleRecordPlugin)
+                choice.representedObject = service.id
+                choice.state = plugins.isEnabled(service) ? .on : .off
+                choices.addItem(choice)
+            }
+            choices.addItem(.separator())
+            choices.addItem(item("Manage Plugins…", .plugins))
+            pluginsItem.submenu = choices
+            menu.addItem(pluginsItem)
         }
     }
 
@@ -191,6 +215,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
 
     @objc private func performAction(_ item: NSMenuItem) {
         guard let action = Action(rawValue: item.tag) else { return }
+        let value = item.representedObject as? String
         let recorder = Recorder.shared
         recorder.afterMenuTracking { [weak self] in
             switch action {
@@ -214,6 +239,15 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             case .folder:
                 recorder.dismissPicker()
                 recorder.openRecordings()
+            case .plugins:
+                recorder.dismissPicker()
+                KapPluginsWindow.shared.present()
+            case .toggleRecordPlugin:
+                guard let service = KapPlugins.shared.service(value, kind: .record) else { return }
+                KapPluginsWindow.shared.toggleFromMenu(service)
+            case .exportHistory:
+                recorder.dismissPicker()
+                ExportHistoryWindow.shared.present()
             case .quit: recorder.quit()
             }
         }

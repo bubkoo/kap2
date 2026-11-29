@@ -83,6 +83,7 @@ export default function App() {
         <button onClick={() => void perform("choose_video")}>Open Video…</button>
         <button onClick={() => void perform("show_history")}>History</button>
         <button onClick={() => void perform("show_recovery")}>Recovery</button>
+        <button onClick={() => void perform("show_plugins")}>Plugins…</button>
       </div>
       {error && <p role="alert">{error}</p>}
     </main>

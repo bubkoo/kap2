@@ -7,6 +7,12 @@ struct EditSettings: Codable, Equatable {
     var format = "mp4"
     var gifSide = 720
     var gifFPS = 12
+    var muteAudio: Bool?
+    var exportScale: Double?
+    var exportFPS: Int?
+    var exportDestination: String?
+    var editPlugin: String?
+    var exportLoops: Bool?
 }
 
 struct RecordingEntry: Codable, Identifiable {
