@@ -115,6 +115,7 @@ impl From<i32> for Appearance {
 unsafe extern "C" {
     fn kap2_initialize_recorder_menu(show_preferences: extern "C" fn());
     fn kap2_center_preferences_title(window: *mut std::ffi::c_void);
+    fn kap2_resize_preferences(window: *mut c_void, height: f64);
     fn kap2_reopen_editor() -> bool;
     fn kap2_set_quit_callback(callback: extern "C" fn());
     fn kap2_audio_preferences() -> i32;
@@ -169,6 +170,18 @@ fn set_audio_preferences(app: tauri::AppHandle, source: i32, enabled: bool) -> R
         kap2_set_audio_preferences(next);
     })
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn resize_preferences(window: tauri::WebviewWindow, height: u32) -> Result<(), String> {
+    let preferences = window.clone();
+    window
+        .run_on_main_thread(move || {
+            if let Ok(native) = preferences.ns_window() {
+                unsafe { kap2_resize_preferences(native, f64::from(height)) };
+            }
+        })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -265,6 +278,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             audio_preferences,
             set_audio_preferences,
+            resize_preferences,
             request_app_options,
             update_app_option,
             app_options_action,

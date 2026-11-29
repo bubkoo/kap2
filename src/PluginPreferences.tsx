@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import PluginConfiguration, { type PluginSettings } from "./PluginConfiguration";
@@ -29,7 +29,11 @@ function requestPlugin<T>(request: Request) {
 
 const displayName = (name: string) => name.replace(/^kap-/, "");
 
-export default function PluginPreferences({ active, navigation }: { active: boolean; navigation?: PluginNavigation }) {
+export default function PluginPreferences({ active, navigation, listRef }: {
+  active: boolean;
+  navigation?: PluginNavigation;
+  listRef: Ref<HTMLUListElement>;
+}) {
   const [view, setView] = useState<"discover" | "installed">("discover");
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [registry, setRegistry] = useState<Plugin[]>();
@@ -164,7 +168,8 @@ export default function PluginPreferences({ active, navigation }: { active: bool
       {view === "discover" && catalogError && (registry !== undefined
         ? <p className="option-note" role="status">Could not refresh. Showing the saved plugin list.</p>
         : <p role="alert">{catalogError}</p>)}
-      <ul className="plugin-list settings-card" aria-label={view === "discover" ? "Discover plugins" : "Installed plugins"}>
+      <div className="plugin-list settings-card">
+      <ul ref={listRef} aria-label={view === "discover" ? "Discover plugins" : "Installed plugins"}>
         {rows.map((row) => {
           const local = installedByName.get(row.name);
           const remote = registryByName.get(row.name);
@@ -200,6 +205,7 @@ export default function PluginPreferences({ active, navigation }: { active: bool
             !snapshot || registry === undefined ? "Loading Plugins…" : "No Plugins Found"}</strong>}
         </li>}
       </ul>
+      </div>
       <div className="plugin-actions plugin-list-actions">
         <button disabled={!allowChanges} onClick={() => void importFolder()}>Import Folder…</button>
         <button disabled={!allowChanges} onClick={() => { setPackageName(""); openPage({ kind: "npm" }); }}>Install from npm…</button>

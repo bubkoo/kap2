@@ -1,10 +1,11 @@
 .plugins-panel {
   display: flex;
   flex-direction: column;
-  height: 100%;
   gap: 12px;
   min-height: 0;
 }
+
+.plugins-panel > :not(.plugin-list) { flex-shrink: 0; }
 
 .plugin-navigation, .plugin-actions, .plugin-detail-header, .plugin-row-actions {
   display: flex;
@@ -20,12 +21,12 @@
 .plugins-panel > .option-note:last-child { margin-bottom: 0; }
 
 .plugin-list.settings-card {
-  flex: 1;
   min-height: 74px;
   overflow: auto;
-  list-style: none;
   padding: 3px 12px;
 }
+
+.plugin-list > ul { margin: 0; padding: 0; list-style: none; }
 
 .plugin-row {
   display: flex;
@@ -92,7 +93,7 @@
 .plugins-panel input[role="switch"]:disabled { opacity: .55; cursor: default; }
 
 .plugin-empty {
-  min-height: 100%;
+  min-height: 74px;
   display: grid;
   place-content: center;
   justify-items: center;

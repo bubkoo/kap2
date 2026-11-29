@@ -29,14 +29,21 @@ main {
 .settings-content {
   min-width: 0;
   overflow: auto;
-  padding: 2px 3px 4px;
   margin: 0 -3px -4px;
 }
 
+.settings-panels {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 3px 4px;
+}
+
+.settings-panels:has(.plugins-panel:not([hidden]) > .plugin-list) { max-height: 100%; }
 .settings-section { display: grid; gap: 16px; align-content: start; }
 .settings-section.plugins-panel { display: flex; }
 .settings-section[hidden] { display: none; }
-.settings-content .preferences-error { margin-bottom: 12px; }
+.settings-content .preferences-error { flex: none; margin-bottom: 12px; }
 
 .settings-card {
   min-inline-size: 0;

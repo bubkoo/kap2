@@ -15,9 +15,9 @@
         "label": "main",
         "title": "Preferences",
         "width": 520,
-        "height": 620,
+        "height": 410,
         "minWidth": 455,
-        "minHeight": 420,
+        "minHeight": 180,
         "visible": false,
         "resizable": true,
         "maximizable": false

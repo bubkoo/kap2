@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ShortcutInput, { type RecordingShortcut } from "./ShortcutInput";
@@ -36,6 +36,8 @@ const sections = [
   { value: "export", label: "Export" },
   { value: "plugins", label: "Plugins" },
 ] as const;
+
+const pluginContentHeightLimit = 580;
 
 function usePreference<T>(command: string, event: string, onError: (message: string) => void) {
   const [value, setValue] = useState<T>();
@@ -86,8 +88,39 @@ export default function App() {
   const [pluginNavigation, setPluginNavigation] = useState<PluginNavigation>();
   const [error, setError] = useState("");
   const [options, setOptions] = useState<AppOptions>();
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const panelsRef = useRef<HTMLDivElement>(null);
+  const [pluginRows, setPluginRows] = useState<HTMLUListElement | null>(null);
   const appearance = usePreference<Appearance>("appearance_preference", "appearance-changed", setError);
   const sources = usePreference<number>("audio_preferences", "audio-preferences-changed", setError);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const panels = panelsRef.current;
+    if (!viewport || !panels) return;
+    viewport.scrollTop = 0;
+
+    const list = section === "plugins" ? pluginRows?.parentElement : undefined;
+    let requestedHeight = 0;
+    const fit = () => {
+      // Add back the rows clipped by the plugin list so it can grow with its contents.
+      const listOverflow = list ? list.scrollHeight - list.clientHeight : 0;
+      const chrome = window.innerHeight - viewport.getBoundingClientRect().height;
+      const panelHeight = Math.max(panels.getBoundingClientRect().height, panels.scrollHeight);
+      const fittedHeight = Math.ceil(chrome + panelHeight + listOverflow);
+      const height = section === "plugins" ? Math.min(fittedHeight, pluginContentHeightLimit) : fittedHeight;
+      if (height === requestedHeight) return;
+      requestedHeight = height;
+      void invoke("resize_preferences", { height }).catch((error) => {
+        console.error("Could not fit the preferences window.", error);
+      });
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(panels);
+    if (list && pluginRows) observer.observe(pluginRows);
+    fit();
+    return () => observer.disconnect();
+  }, [section, pluginRows]);
 
   useEffect(() => {
     let mounted = true;
@@ -181,7 +214,8 @@ export default function App() {
             onClick={() => selectSection(value)} onKeyDown={(event) => moveTab(event, index)}>{label}</button>
         ))}
       </div>
-      <div className="settings-content">
+      <div className="settings-content" ref={viewportRef}>
+      <div className="settings-panels" ref={panelsRef}>
       {error && <p className="preferences-error" role="alert">{error}</p>}
       <section className="settings-section" role="tabpanel" id="preferences-panel-recording"
         aria-labelledby="preferences-tab-recording" hidden={section !== "recording"}>
@@ -276,7 +310,8 @@ export default function App() {
           {options?.loginStatus === "unavailable" && <p className="option-note">Login Items is unavailable for this build.</p>}
         </Group>
       </section>
-      <PluginPreferences active={section === "plugins"} navigation={pluginNavigation} />
+      <PluginPreferences active={section === "plugins"} navigation={pluginNavigation} listRef={setPluginRows} />
+      </div>
       </div>
     </main>
   );
