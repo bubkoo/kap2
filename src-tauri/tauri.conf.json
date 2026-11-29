@@ -14,10 +14,12 @@
       {
         "label": "main",
         "title": "Preferences",
-        "width": 364,
-        "height": 324,
+        "width": 520,
+        "height": 620,
+        "minWidth": 455,
+        "minHeight": 420,
         "visible": false,
-        "resizable": false,
+        "resizable": true,
         "maximizable": false
       }
     ],

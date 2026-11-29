@@ -6,22 +6,16 @@
   font-synthesis: none;
   --surface: light-dark(#fff, #2c2c2e);
   --outline: light-dark(#00000016, #ffffff19);
-  --track: light-dark(#eeeef1, #1d1d1f);
+  --track: light-dark(#e9e9ee, #222224);
   --hover: light-dark(#f7f7fa, #39393b);
   --accent: light-dark(#0064ce, #65adff);
+  --secondary: light-dark(#63636a, #c1c1c7);
 }
 
-:root[data-appearance="light"] {
-  color-scheme: light;
-}
+:root[data-appearance="light"] { color-scheme: light; }
+:root[data-appearance="dark"] { color-scheme: dark; }
 
-:root[data-appearance="dark"] {
-  color-scheme: dark;
-}
-
-body {
-  margin: 0;
-}
+body { margin: 0; }
 
 main {
   padding: 20px;
@@ -29,12 +23,19 @@ main {
   gap: 16px;
 }
 
+.settings-navigation {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
 .settings-card {
   min-inline-size: 0;
   margin: 0;
-  padding: 9px 12px 10px;
+  padding: 7px 14px 8px;
   border: 1px solid var(--outline);
-  border-radius: 17px;
+  border-radius: 20px;
   background: var(--surface);
 }
 
@@ -43,15 +44,36 @@ legend {
   font-weight: 650;
 }
 
-.appearance-options {
+.segments {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 2px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--track);
 }
 
+.segment,
+.appearance-options span {
+  min-height: 29px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+}
+
+.segment { background: transparent; }
+.frame-rate-options {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 165px;
+}
+.segment[aria-pressed="true"],
+.appearance-options input:checked + span {
+  border-color: var(--outline);
+  background: var(--surface);
+  box-shadow: 0 1px 2px #00000018;
+  font-weight: 600;
+}
+
+.appearance-options { margin: 4px 0; }
 .appearance-options label {
   position: relative;
   display: grid;
@@ -69,60 +91,95 @@ legend {
 }
 
 .appearance-options span {
-  padding: 6px 0;
-  border: 1px solid transparent;
-  border-radius: 8px;
-}
-
-.appearance-options input:checked + span {
-  border-color: var(--outline);
-  background: var(--surface);
-  box-shadow: 0 1px 2px #00000018;
-  font-weight: 600;
+  display: grid;
+  place-items: center;
 }
 
 .appearance-options input:focus-visible + span,
-button:focus-visible {
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.audio-option {
+.option-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  min-height: 31px;
-  padding: 0 3px;
+  gap: 14px;
+  min-height: 36px;
+  padding: 5px 1px;
 }
 
-.audio-option + .audio-option {
-  border-top: 1px solid var(--outline);
+.option-row + .option-row { border-top: 1px solid var(--outline); }
+.option-row input { margin: 0; }
+
+.option-label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
 }
 
-.audio-option input {
-  margin: 0;
+.option-label small,
+.option-note {
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.35;
 }
+.option-note { margin: 4px 0 8px; }
 
 .library-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
-button {
+button, select, .shortcut-input {
   min-height: 34px;
+  padding: 4px 12px;
   border: 1px solid var(--outline);
-  border-radius: 17px;
+  border-radius: 13px;
   background: var(--surface);
   color: inherit;
   font: inherit;
+  box-sizing: border-box;
+}
+
+button {
   font-weight: 550;
   cursor: pointer;
 }
 
-button:hover {
-  background: var(--hover);
+button:hover { background: var(--hover); }
+:is(button, select):disabled { opacity: 0.55; cursor: default; }
+
+select { max-width: 48%; min-height: 29px; }
+
+.shortcut-input {
+  width: 126px;
+  min-height: 28px;
+  padding-inline: 8px;
+  text-align: center;
+  cursor: text;
 }
+
+.folder-link {
+  min-height: auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: left;
+  color: var(--accent);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-button { justify-self: start; }
 
 p[role="alert"] {
   margin: 0;

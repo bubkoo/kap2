@@ -10,7 +10,13 @@ A macOS menu bar screen recorder built with Tauri 2 and Swift ScreenCaptureKit. 
 4. Click the menu bar icon to stop, or Option-click it to pause. When paused, click it to resume. The right-click menu shows elapsed recording time and controls for pausing, resuming and stopping. The global shortcut stops an active or paused recording.
 5. The icon shows a saving state. The recording is saved in `~/Movies/Kap2` and opens in the editor.
 
-Open **Preferences…** from the right-click menu or the toolbar’s **More Options** button to change appearance. Enable **System Audio** and **Microphone** independently in the same menus or in Preferences. The microphone uses the system default input. If microphone access is denied, open System Settings or choose **Continue Without Microphone**.
+Choose **Camera Only…** from the recording menu to record a camera. Select a camera and a microphone, or choose **None** for the microphone. The same menu bar controls pause, resume and stop the recording.
+
+Choose **USB Device…** to record an iPhone or iPad screen. Connect and unlock the device with a USB data cable, then trust the Mac if prompted. Select the device and click **Record**. If the device disconnects during recording, completed segments are available in **Recording Recovery**.
+
+Open **Preferences…** from the right-click menu or the toolbar’s **More Options** button. Set cursor visibility, click highlights and the 30 or 60 FPS screen capture rate in **Recording**. Enable **System Audio** and **Microphone** independently, or choose a microphone from the menu or Preferences. The default input is used if the preferred device is disconnected. If microphone access is denied, open System Settings or choose **Continue Without Microphone**.
+
+**General** includes appearance, the global recording shortcut and **Start Automatically**. The shortcut can be disabled or replaced. **Allow Analytics** is off initially and writes anonymous operation names to the local system log when enabled.
 
 ## Edit and export
 
@@ -18,7 +24,7 @@ Playback loops over the selected time range while the editor is in focus. Press 
 
 Set the output size using either linked pixel field or a percentage preset, then set the frame rate. Choose MP4 (H.264, H.265 or AV1), WebM, GIF or APNG. GIF shows an estimated file size, and **Loop** controls playback repetition for GIF and APNG. Choose **Save to Disk**, **Copy to Clipboard**, **Open With…**, or an installed share plugin, then click **Convert**. The result offers actions to copy, open and reveal the file. **Back to Editing** or Esc returns to the original recording with the same settings. Press Esc during an export to cancel it.
 
-The menu bar’s **Export History** lists conversion outcomes and provides actions for the exported file or the original recording.
+Use the **Export** preferences to set the default save folder, animation looping and lossy GIF compression. The **Export History** window lists conversion outcomes and provides actions for the exported file or the original recording.
 
 AV1, WebM and APNG use FFmpeg with SVT-AV1, VP9 and APNG encoders. Kap2 checks the bundled tools directory, PATH and the usual Homebrew locations.
 

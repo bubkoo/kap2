@@ -1,0 +1,155 @@
+import AppKit
+import AVFoundation
+
+@MainActor
+final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
+    private static let microphonePreference = "cameraOnlyMicrophoneDevice"
+    let mode: MediaCaptureMode
+    private let video = NSPopUpButton()
+    private let microphone = NSPopUpButton()
+    private let record = NSButton()
+    private let notice = NSTextField(wrappingLabelWithString: "")
+    private var chosen: MediaCaptureTarget?
+    private var observers: [NSObjectProtocol] = []
+    private let complete: (MediaCaptureTarget?) -> Void
+
+    private var videoPreference: String { mode == .camera ? "cameraOnlyVideoDevice" : "usbScreenDevice" }
+
+    init(mode: MediaCaptureMode, complete: @escaping (MediaCaptureTarget?) -> Void) {
+        self.mode = mode
+        self.complete = complete
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 424, height: 152),
+                            styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        super.init(window: panel)
+        setCenteredWindowTitle(mode == .camera ? "Camera Only" : "USB Device", on: panel)
+        panel.backgroundColor = .windowBackgroundColor
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+
+        let videoRow = row(mode == .camera ? "Camera" : "Device", video)
+        let audioRow = row("Microphone", microphone)
+        notice.textColor = .secondaryLabelColor
+        notice.isHidden = true
+        let inputViews: [NSView] = mode == .camera ? [videoRow, audioRow] : [videoRow, notice]
+        let source = Kap2SurfaceStack(views: inputViews)
+        source.orientation = .vertical
+        source.alignment = .leading
+        source.spacing = 6
+        source.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        source.style(cornerRadius: 16)
+
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelSelection))
+        cancel.keyEquivalent = "\u{1b}"
+        record.title = "Record"
+        record.target = self
+        record.action = #selector(selectInputs)
+        record.keyEquivalent = "\r"
+        record.bezelStyle = .rounded
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let refreshButton = NSButton(title: "Refresh", target: self, action: #selector(refresh))
+        let actions = NSStackView(views: mode == .camera ? [spacer, cancel, record] : [refreshButton, spacer, cancel, record])
+        actions.spacing = 8
+        actions.alignment = .centerY
+        let content = NSStackView(views: [source, actions])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 12
+        content.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+        panel.contentView = content
+        NSLayoutConstraint.activate([
+            source.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32),
+            actions.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -32)
+        ] + inputViews.map { $0.widthAnchor.constraint(equalTo: source.widthAnchor, constant: -24) })
+        panel.initialFirstResponder = video
+        panel.center()
+
+        reload(videoID: UserDefaults.standard.string(forKey: videoPreference),
+               microphoneID: UserDefaults.standard.string(forKey: Self.microphonePreference))
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { @MainActor in self?.refresh() }
+            })
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func present() {
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        complete(chosen)
+    }
+
+    private func row(_ label: String, _ control: NSPopUpButton) -> NSStackView {
+        control.setAccessibilityLabel(label)
+        let title = NSTextField(labelWithString: label)
+        title.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let row = NSStackView(views: [title, control])
+        row.alignment = .centerY
+        row.spacing = 8
+        return row
+    }
+
+    @objc private func refresh() {
+        guard window?.isVisible == true else { return }
+        reload(videoID: selectedID(video), microphoneID: selectedID(microphone))
+    }
+
+    private func reload(videoID: String?, microphoneID: String?) {
+        let usbAvailable = mode == .camera || MediaInputs.enableUSBDevices()
+        let inputs = mode == .camera ? MediaInputs.cameras : usbAvailable ? MediaInputs.usbDevices : []
+        let noSource = mode == .camera ? "No Camera Available" : "No USB Device Available"
+        fill(video, with: inputs, placeholder: inputs.isEmpty ? noSource : nil)
+        let fallback = mode == .camera ? AVCaptureDevice.default(for: .video)?.uniqueID : nil
+        video.select(item(for: videoID, in: video) ?? item(for: fallback, in: video) ?? video.itemArray.first)
+        if mode == .camera {
+            fill(microphone, with: MediaInputs.microphones, placeholder: "None")
+            microphone.select(item(for: microphoneID, in: microphone) ?? microphone.itemArray.first)
+        } else {
+            notice.stringValue = usbAvailable
+                ? "Connect and unlock an iPhone or iPad with a USB cable. Tap Trust on the device if prompted."
+                : "Kap2 could not access USB recording sources. Reconnect the device and click Refresh."
+            notice.isHidden = !inputs.isEmpty
+            window?.setContentSize(NSSize(width: 424, height: notice.isHidden ? 120 : 178))
+        }
+        video.isEnabled = !inputs.isEmpty
+        record.isEnabled = selectedID(video) != nil
+    }
+
+    private func item(for id: String?, in menu: NSPopUpButton) -> NSMenuItem? {
+        guard let id else { return nil }
+        return menu.itemArray.first { ($0.representedObject as? String) == id }
+    }
+
+    private func fill(_ menu: NSPopUpButton, with devices: [AVCaptureDevice], placeholder: String?) {
+        menu.removeAllItems()
+        if let placeholder { menu.addItem(withTitle: placeholder) }
+        for device in devices.sorted(by: { $0.localizedName.localizedStandardCompare($1.localizedName) == .orderedAscending }) {
+            // NSMenu can have equal titles. Add the item directly to retain distinct device IDs.
+            let item = NSMenuItem(title: device.localizedName, action: nil, keyEquivalent: "")
+            item.representedObject = device.uniqueID
+            menu.menu?.addItem(item)
+        }
+    }
+
+    private func selectedID(_ menu: NSPopUpButton) -> String? { menu.selectedItem?.representedObject as? String }
+
+    @objc private func cancelSelection() { close() }
+
+    @objc private func selectInputs() {
+        guard let videoID = selectedID(video) else { return }
+        let microphoneID = mode == .camera ? selectedID(microphone) : nil
+        UserDefaults.standard.set(videoID, forKey: videoPreference)
+        if mode == .camera { UserDefaults.standard.set(microphoneID, forKey: Self.microphonePreference) }
+        chosen = MediaCaptureTarget(mode: mode, videoID: videoID, microphoneID: microphoneID)
+        close()
+    }
+}

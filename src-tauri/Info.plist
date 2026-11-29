@@ -18,7 +18,9 @@
   <key>NSScreenCaptureUsageDescription</key>
   <string>Kap2 needs screen recording access to save the area you select.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Kap2 records audio from your default microphone when Microphone is enabled.</string>
+  <string>Kap2 records audio from the microphone you select when microphone recording is enabled.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Kap2 records video from your selected camera or connected iPhone or iPad.</string>
   <key>LSUIElement</key>
   <true/>
 </dict>

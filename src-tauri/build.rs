@@ -3,6 +3,7 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     let sources = [
         "native/Appearance.swift",
+        "native/AppOptions.swift",
         "native/WindowTitle.swift",
         "native/ExternalTool.swift",
         "native/KapPlugins.swift",
@@ -13,6 +14,9 @@ fn main() {
         "native/RegionPicker.swift",
         "native/WindowPicker.swift",
         "native/WindowActivation.swift",
+        "native/MediaInputs.swift",
+        "native/MediaSourcePicker.swift",
+        "native/MediaCapture.swift",
         "native/RecordingShortcut.swift",
         "native/Recorder.swift",
         "native/RecorderMenu.swift",

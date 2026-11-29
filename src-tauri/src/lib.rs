@@ -1,4 +1,8 @@
-use std::{ffi::CString, path::PathBuf, sync::OnceLock};
+use std::{
+    ffi::{CStr, CString, c_char},
+    path::PathBuf,
+    sync::OnceLock,
+};
 
 use tauri::{ActivationPolicy, Emitter, Manager};
 
@@ -18,6 +22,15 @@ extern "C" fn update_appearance(value: i32) {
 extern "C" fn update_audio_preferences(sources: i32) {
     if let Some(app) = APP.get() {
         let _ = app.emit("audio-preferences-changed", sources);
+    }
+}
+
+extern "C" fn update_app_options(payload: *const c_char) {
+    if let Some(app) = APP.get() {
+        let data = unsafe { CStr::from_ptr(payload) }.to_bytes();
+        if let Ok(options) = serde_json::from_slice::<serde_json::Value>(data) {
+            let _ = app.emit("app-options-changed", options);
+        }
     }
 }
 
@@ -49,17 +62,24 @@ impl From<i32> for Appearance {
 
 unsafe extern "C" {
     fn kap2_initialize_recorder_menu(show_preferences: extern "C" fn());
+    fn kap2_center_preferences_title(window: *mut std::ffi::c_void);
     fn kap2_set_quit_callback(callback: extern "C" fn());
     fn kap2_audio_preferences() -> i32;
     fn kap2_set_audio_preferences(sources: i32);
     fn kap2_set_audio_preferences_callback(callback: extern "C" fn(i32));
+    fn kap2_set_app_options_callback(callback: extern "C" fn(*const c_char));
+    fn kap2_publish_app_options();
+    fn kap2_update_app_option(payload: *const c_char);
+    fn kap2_choose_export_folder();
+    fn kap2_reveal_export_folder();
+    fn kap2_open_login_items_settings();
+    fn kap2_show_plugins();
+    fn kap2_show_export_history();
     fn kap2_appearance() -> i32;
     fn kap2_set_appearance(value: i32);
     fn kap2_set_appearance_callback(callback: extern "C" fn(i32));
     fn kap2_choose_video();
     fn kap2_show_history();
-    fn kap2_show_plugins();
-    fn kap2_center_preferences_title(window: *mut std::ffi::c_void);
     fn kap2_import_recordings(encoded: *const std::ffi::c_char);
     fn kap2_accept_plugin_link(url: *const std::ffi::c_char);
     fn kap2_initialize_recovery();
@@ -91,6 +111,33 @@ fn set_audio_preferences(app: tauri::AppHandle, source: i32, enabled: bool) -> R
 }
 
 #[tauri::command]
+fn request_app_options(app: tauri::AppHandle) -> Result<(), String> {
+    app.run_on_main_thread(|| unsafe { kap2_publish_app_options() })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn update_app_option(app: tauri::AppHandle, payload: serde_json::Value) -> Result<(), String> {
+    let encoded = CString::new(payload.to_string()).map_err(|error| error.to_string())?;
+    app.run_on_main_thread(move || unsafe { kap2_update_app_option(encoded.as_ptr()) })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn app_options_action(app: tauri::AppHandle, action: &str) -> Result<(), String> {
+    let call: unsafe extern "C" fn() = match action {
+        "chooseFolder" => kap2_choose_export_folder,
+        "revealFolder" => kap2_reveal_export_folder,
+        "loginItems" => kap2_open_login_items_settings,
+        "plugins" => kap2_show_plugins,
+        "exports" => kap2_show_export_history,
+        _ => return Err("Unsupported preferences action".into()),
+    };
+    app.run_on_main_thread(move || unsafe { call() })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn appearance_preference() -> Appearance {
     unsafe { kap2_appearance() }.into()
 }
@@ -110,12 +157,6 @@ fn choose_video(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn show_history(app: tauri::AppHandle) -> Result<(), String> {
     app.run_on_main_thread(|| unsafe { kap2_show_history() })
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn show_plugins(app: tauri::AppHandle) -> Result<(), String> {
-    app.run_on_main_thread(|| unsafe { kap2_show_plugins() })
         .map_err(|error| error.to_string())
 }
 
@@ -144,11 +185,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             audio_preferences,
             set_audio_preferences,
+            request_app_options,
+            update_app_option,
+            app_options_action,
             appearance_preference,
             set_appearance,
             choose_video,
             show_history,
-            show_plugins,
             show_recovery
         ])
         .on_webview_event(|webview, event| {
@@ -174,6 +217,7 @@ pub fn run() {
                 kap2_set_quit_callback(request_exit);
                 kap2_set_appearance_callback(update_appearance);
                 kap2_set_audio_preferences_callback(update_audio_preferences);
+                kap2_set_app_options_callback(update_app_options);
                 kap2_set_appearance(kap2_appearance());
                 kap2_initialize_recorder_menu(show_preferences);
                 kap2_initialize_recovery();

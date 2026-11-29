@@ -115,6 +115,7 @@ private final class RecoveryLease {
 
 @MainActor
 final class RecordingRecovery {
+    enum PartFormat: String, CaseIterable { case mp4, mov }
     static let changed = Notification.Name("Kap2RecoveryChanged")
     static let directory = URL.moviesDirectory.appending(path: "Kap2/.recovery", directoryHint: .isDirectory)
     typealias Writer = @Sendable ([URL], URL, @escaping @Sendable (Double) async -> Void) async throws -> Void
@@ -175,9 +176,9 @@ final class RecordingRecovery {
         notify()
     }
 
-    func beginPart(_ id: UUID) throws -> URL {
+    func beginPart(_ id: UUID, format: PartFormat = .mp4) throws -> URL {
         guard let record = records[id], record.output == nil else { throw RecoveryError.unavailable }
-        let name = "part-\(record.parts.count + 1).mp4"
+        let name = "part-\(record.parts.count + 1).\(format.rawValue)"
         try update(id) { $0.parts.append(.init(name: name)) }
         return folder(id).appending(path: name)
     }
@@ -377,7 +378,9 @@ final class RecordingRecovery {
         guard values.isDirectory == true, values.isSymbolicLink != true else { throw RecoveryError.unavailable }
         let record = try JSONDecoder().decode(RecoveryRecording.self, from: Data(contentsOf: folder.appending(path: "session.json")))
         guard record.version == 1, folder.lastPathComponent == record.id.uuidString,
-              record.parts.enumerated().allSatisfy({ $1.name == "part-\($0 + 1).mp4" }) else {
+              record.parts.enumerated().allSatisfy({ index, part in
+                  PartFormat.allCases.contains { part.name == "part-\(index + 1).\($0.rawValue)" }
+              }) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return record

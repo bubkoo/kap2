@@ -1,4 +1,4 @@
-"""Exercise recovery with real MP4s, killed processes and injected asynchronous failures."""
+"""Exercise MP4 and QuickTime segment recovery across interrupted saves."""
 import argparse
 import json
 import math
@@ -77,7 +77,7 @@ def check_colors_and_audio(path):
 
 
 def verify(root):
-    first, second = root / 'red.mp4', root / 'blue.mp4'
+    first, second = root / 'red.mp4', root / 'blue.mov'
     encode(first, 'red', 500)
     encode(second, 'blue', 900)
     executable = root / 'verify-recovery'

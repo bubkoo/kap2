@@ -273,3 +273,7 @@ private final class ExportHistoryIcon: NSImageView, NSDraggingSource {
         .copy
     }
 }
+
+@_cdecl("kap2_show_export_history")
+@MainActor
+func kap2ShowExportHistory() { ExportHistoryWindow.shared.present() }

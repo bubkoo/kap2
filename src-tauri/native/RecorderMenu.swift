@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 
 enum RecorderStatus {
     case ready, selecting, starting, recording, saving, paused, pausing, resuming, recovery,
@@ -9,7 +10,7 @@ enum RecorderStatus {
 @MainActor
 func kap2InitializeRecorderMenu(_ showPreferences: @escaping @convention(c) () -> Void) {
     RecorderMenu.shared.showPreferences = showPreferences
-    RecorderMenu.shared.hasShortcut = kap2RegisterRecordingShortcut()
+    AppOptions.shared.initializeShortcut()
     RecorderMenu.shared.installApplicationMenu()
 }
 
@@ -22,11 +23,9 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     private var status = RecorderStatus.ready
     private var statusLabel = "Ready"
     var showPreferences: (() -> Void)?
-    var hasShortcut = false
-
     private enum Action: Int {
-        case prepare, pause, stop, preferences, systemAudio, microphone, openVideo,
-             history, recovery, folder, quit, plugins, toggleRecordPlugin, exportHistory
+        case prepare, camera, device, pause, stop, preferences, systemAudio, microphoneOff, microphoneDevice, openVideo,
+             history, recovery, folder, plugins, toggleRecordPlugin, exportHistory, quit
     }
 
     private override init() {
@@ -52,7 +51,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     func update(_ status: RecorderStatus) {
         self.status = status
         let (symbol, label, help) = switch status {
-        case .selecting: ("viewfinder", "Selecting Area", "Show Recording Toolbar")
+        case .selecting: ("viewfinder", "Choosing Source", "Show Recording Controls")
         case .starting: ("ellipsis.circle", "Starting", "Stop Recording")
         case .recording: ("stop.circle.fill", "Recording", "Click to stop. Option-click to pause.")
         case .saving: ("ellipsis.circle", "Saving", "View Recording Recovery")
@@ -93,7 +92,12 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     }
 
     func showOptions(from button: NSView) {
-        makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        addOptions(to: menu, applicationMenu: false)
+        menu.addItem(.separator())
+        menu.addItem(item("Quit Kap2", .quit, key: "q"))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
     }
 
     func installApplicationMenu() {
@@ -143,26 +147,15 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             if status == .selecting {
                 menu.addItem(item("Cancel Selection", .stop))
             } else {
-                let prepare = item("Start Recording", .prepare, key: hasShortcut ? "r" : "")
-                prepare.keyEquivalentModifierMask = [.option, .shift]
+                let shortcut = RecordingHotKey.shared.active
+                let prepare = item("Start Recording", .prepare, key: shortcut?.menuKey ?? "")
+                if let shortcut { prepare.keyEquivalentModifierMask = shortcut.menuModifiers }
                 menu.addItem(prepare)
             }
-            if !applicationMenu { menu.addItem(item("Preferences…", .preferences, key: ",")) }
+            menu.addItem(item("Camera Only…", .camera))
+            menu.addItem(item("USB Device…", .device))
             menu.addItem(.separator())
-            addPluginOptions(to: menu)
-            let audio = kap2AudioPreferences()
-            let system = item("System Audio", .systemAudio)
-            system.state = audio & 1 == 0 ? .off : .on
-            menu.addItem(system)
-            let microphone = item("Microphone", .microphone)
-            microphone.state = audio & 2 == 0 ? .off : .on
-            menu.addItem(microphone)
-            menu.addItem(.separator())
-            if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
-            menu.addItem(item("Export History", .exportHistory))
-            menu.addItem(item("Recording History", .history))
-            menu.addItem(item("Recording Recovery", .recovery))
-            menu.addItem(item("Open Recordings Folder", .folder))
+            addOptions(to: menu, applicationMenu: applicationMenu)
         case .starting, .pausing, .resuming, .pauseDelayed, .startDelayed:
             addStatusLabel(to: menu)
             menu.addItem(item("Stop Recording", .stop))
@@ -177,7 +170,11 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         }
     }
 
-    private func addPluginOptions(to menu: NSMenu) {
+    private func addOptions(to menu: NSMenu, applicationMenu: Bool) {
+        if !applicationMenu {
+            menu.addItem(item("Preferences…", .preferences, key: ","))
+            menu.addItem(.separator())
+        }
         let plugins = KapPlugins.shared
         let services = plugins.services(.record)
         if services.isEmpty {
@@ -197,6 +194,42 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             pluginsItem.submenu = choices
             menu.addItem(pluginsItem)
         }
+        let audio = kap2AudioPreferences()
+        let system = item("System Audio", .systemAudio)
+        system.state = audio & 1 == 0 ? .off : .on
+        menu.addItem(system)
+        menu.addItem(microphoneMenu(enabled: audio & 2 != 0))
+        menu.addItem(.separator())
+        if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
+        menu.addItem(item("Export History", .exportHistory))
+        menu.addItem(item("Recording History", .history))
+        menu.addItem(item("Recording Recovery", .recovery))
+        menu.addItem(item("Open Recordings Folder", .folder))
+    }
+
+    private func microphoneMenu(enabled: Bool) -> NSMenuItem {
+        let microphone = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
+        let options = NSMenu()
+        options.autoenablesItems = false
+        let off = item("None", .microphoneOff)
+        off.state = enabled ? .off : .on
+        options.addItem(off)
+        let devices = MediaInputs.microphones
+        let preferred = AppOptions.shared.microphoneID
+        let current = devices.contains(where: { $0.uniqueID == preferred }) ? preferred : nil
+        let defaultDevice = AVCaptureDevice.default(for: .audio)?.localizedName
+        let name = defaultDevice.map { "System Default (\($0))" } ?? "System Default"
+        let standard = item(name, .microphoneDevice)
+        standard.state = enabled && current == nil ? .on : .off
+        options.addItem(standard)
+        for device in devices {
+            let choice = item(device.localizedName, .microphoneDevice)
+            choice.representedObject = device.uniqueID
+            choice.state = enabled && current == device.uniqueID ? .on : .off
+            options.addItem(choice)
+        }
+        microphone.submenu = options
+        return microphone
     }
 
     private func addStatusLabel(to menu: NSMenu) {
@@ -220,10 +253,13 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         recorder.afterMenuTracking { [weak self] in
             switch action {
             case .prepare: recorder.chooseRegion()
+            case .camera: recorder.chooseMedia(.camera)
+            case .device: recorder.chooseMedia(.device)
             case .pause: recorder.togglePause()
             case .stop: recorder.stop()
             case .systemAudio: kap2SetAudioPreferences(kap2AudioPreferences() ^ 1)
-            case .microphone: kap2SetAudioPreferences(kap2AudioPreferences() ^ 2)
+            case .microphoneOff: kap2SetAudioPreferences(kap2AudioPreferences() & ~2)
+            case .microphoneDevice: AppOptions.shared.selectMicrophone(value, enable: true)
             case .preferences:
                 recorder.dismissPicker()
                 self?.showPreferences?()

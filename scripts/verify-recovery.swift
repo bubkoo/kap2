@@ -24,7 +24,7 @@ actor SaveGate {
             precondition(value, file: file, line: line)
         }
         func add(_ store: RecordingRecovery, _ id: UUID, _ source: URL?, finished: Bool) throws -> URL {
-            let url = try store.beginPart(id)
+            let url = try store.beginPart(id, format: source?.pathExtension == "mov" ? .mov : .mp4)
             if let source { try files.copyItem(at: source, to: url) }
             if finished {
                 try store.finishPart(id, url: url)
@@ -80,6 +80,7 @@ actor SaveGate {
         let crashed = RecordingRecovery(directory: root.appending(path: "seed"))
         let interrupted = crashed.pending.first!
         check(interrupted.phase == .interrupted && interrupted.completedCount == 2 && interrupted.unfinishedCount == 1)
+        check(interrupted.parts[1].name == "part-2.mov")
         let tail = crashed.folder(interrupted.id).appending(path: "part-3.mp4")
         let tailBytes = try Data(contentsOf: tail)
         await (try crashed.save(interrupted.id)).value

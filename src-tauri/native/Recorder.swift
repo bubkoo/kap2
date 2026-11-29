@@ -94,6 +94,7 @@ final class Recorder {
     private var forceRecoveryQuit = false
     private var discardHistoryOnQuit = false
     private var picker: RegionPicker?
+    private var mediaPicker: MediaSourcePicker?
     private var session: Session?
     private var pluginCleanup: Task<Void, Never>?
     private let recent = RecentCaptureTarget()
@@ -119,6 +120,7 @@ final class Recorder {
 
     func chooseRegion() {
         if let picker { picker.focus(); return }
+        if let mediaPicker { mediaPicker.present(); return }
         guard session == nil, !recovery.isSaving, preparation == nil, !quitWhenSaved else { return }
         preparation = Task {
             defer { preparation = nil; publishState() }
@@ -127,9 +129,25 @@ final class Recorder {
         publishState()
     }
 
+    func chooseMedia(_ mode: MediaCaptureMode) {
+        if let mediaPicker, mediaPicker.mode == mode { mediaPicker.present(); return }
+        guard session == nil, !recovery.isSaving, preparation == nil, !quitWhenSaved else { return }
+        picker?.finish(nil)
+        mediaPicker?.close()
+        let chooser = MediaSourcePicker(mode: mode) { [weak self] target in
+            guard let self else { return }
+            self.mediaPicker = nil
+            if let target { self.confirmMedia(target) }
+            else { self.publishState() }
+        }
+        mediaPicker = chooser
+        chooser.present()
+        publishState()
+    }
+
     private func preparePicker() async {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
-            if !Task.isCancelled { _ = showPermissionHelp() }
+            if !Task.isCancelled { _ = showPermissionHelp(.screen) }
             return
         }
         guard !Task.isCancelled else { return }
@@ -164,22 +182,48 @@ final class Recorder {
             defer { preparation = nil; committingSelection = false; publishState() }
             var audio = AudioSources(rawValue: kap2AudioPreferences())
             if audio.contains(.microphone) {
-                let status = AVCaptureDevice.authorizationStatus(for: .audio)
-                let granted = status == .notDetermined ? await AVCaptureDevice.requestAccess(for: .audio) : status == .authorized
+                let granted = await Self.authorize(.audio)
                 guard !Task.isCancelled else { return }
                 if !granted {
-                    guard showPermissionHelp(microphone: true) else { return }
+                    guard showPermissionHelp(.microphone) else { return }
                     audio.remove(.microphone)
                     kap2SetAudioPreferences(audio.rawValue)
                 }
             }
             guard !Task.isCancelled, !recovery.isSaving else { return }
-            start(target, audio: audio)
+            start(.screen(target, audio))
         }
         publishState()
     }
 
-    private func start(_ target: CaptureTarget, audio: AudioSources) {
+    private func confirmMedia(_ selected: MediaCaptureTarget) {
+        committingSelection = true
+        preparation = Task {
+            defer { preparation = nil; committingSelection = false; publishState() }
+            let videoGranted = await Self.authorize(.video)
+            guard !Task.isCancelled else { return }
+            guard videoGranted else { _ = showPermissionHelp(.camera); return }
+            var target = selected
+            if target.microphoneID != nil {
+                let audioGranted = await Self.authorize(.audio)
+                guard !Task.isCancelled else { return }
+                if !audioGranted {
+                    guard showPermissionHelp(.microphone) else { return }
+                    target.microphoneID = nil
+                }
+            }
+            guard !Task.isCancelled, !recovery.isSaving else { return }
+            start(.media(target))
+        }
+        publishState()
+    }
+
+    private static func authorize(_ type: AVMediaType) async -> Bool {
+        let status = AVCaptureDevice.authorizationStatus(for: type)
+        return status == .notDetermined ? await AVCaptureDevice.requestAccess(for: type) : status == .authorized
+    }
+
+    private func start(_ source: RecordingSource) {
         let id = UUID()
         let date = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
             .replacingOccurrences(of: ":", with: "-")
@@ -187,7 +231,7 @@ final class Recorder {
         let directory = recordingsDirectory
         do { try recovery.create(id: id, destination: directory.appending(path: name), capturing: true) }
         catch { showAlert("Could not protect recording", detail: error.localizedDescription); publishState(); return }
-        let session = Session(id: id, target: target, audio: audio)
+        let session = Session(id: id, source: source)
         self.session = session
         startSegment(session)
     }
@@ -215,8 +259,16 @@ final class Recorder {
     }
 
     private func startCapture(_ session: Session, segment: CaptureSegment) async throws {
-        let target = session.target
-        let audio = session.audio
+        switch session.source {
+        case let .screen(target, audio):
+            try await startScreenCapture(session, segment: segment, target: target, audio: audio)
+        case let .media(target):
+            try startMediaCapture(session, segment: segment, target: target)
+        }
+    }
+
+    private func startScreenCapture(_ session: Session, segment: CaptureSegment,
+                                    target: CaptureTarget, audio: AudioSources) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard self.session === session, session.segment === segment else { return }
         guard session.phase == .starting || session.phase == .resuming else { return }
@@ -244,13 +296,14 @@ final class Recorder {
         }
         let bounds = CGRect(origin: .zero, size: display?.frame.size ?? filter.contentRect.size)
         if session.phase == .starting {
+            let settings = AppOptions.shared
             let selection = rect ?? bounds
             let apertureArea = ["x": selection.minX, "y": bounds.height - selection.maxY,
                                 "width": selection.width, "height": selection.height]
-            session.pluginOptions = ["fps": 30.0, "cropArea": apertureArea, "showCursor": true,
-                                     "highlightClicks": false, "screenId": display?.displayID ?? CGMainDisplayID()]
+            session.pluginOptions = ["fps": Double(settings.captureFPS), "cropArea": apertureArea, "showCursor": settings.showCursor,
+                                     "highlightClicks": settings.highlightClicks, "screenId": display?.displayID ?? CGMainDisplayID()]
             if audio.contains(.microphone) {
-                session.pluginOptions["audioDeviceId"] = AVCaptureDevice.default(for: .audio)?.uniqueID
+                session.pluginOptions["audioDeviceId"] = settings.currentMicrophoneID()
             }
             let services = KapPlugins.shared.enabledServices
             if !services.isEmpty {
@@ -298,12 +351,9 @@ final class Recorder {
         }
         config.capturesAudio = audio.contains(.system)
         config.captureMicrophone = audio.contains(.microphone)
-        if config.captureMicrophone, let id = options["audioDeviceId"] as? String {
-            let inputs = AVCaptureDevice.DiscoverySession(
-                deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified)
-            if inputs.devices.contains(where: { $0.isConnected && $0.uniqueID == id }) {
-                config.microphoneCaptureDeviceID = id
-            }
+        if config.captureMicrophone, let id = options["audioDeviceId"] as? String,
+           MediaInputs.microphones.contains(where: { $0.uniqueID == id }) {
+            config.microphoneCaptureDeviceID = id
         }
         config.excludesCurrentProcessAudio = true
 
@@ -341,6 +391,29 @@ final class Recorder {
         if session.isClosing { requestStop(session, segment: segment) }
     }
 
+    private func startMediaCapture(_ session: Session, segment: CaptureSegment, target: MediaCaptureTarget) throws {
+        guard self.session === session, session.segment === segment,
+              session.phase == .starting || session.phase == .resuming else { return }
+        let url = try recovery.beginPart(session.id, format: .mov)
+        let sessionID = session.id
+        let segmentID = segment.id
+        let capture = MediaCapture { [weak self] event in
+            guard let self else { return }
+            switch event {
+            case .started: outputStarted(sessionID, segmentID)
+            case let .finished(usable, error):
+                guard let (_, segment) = current(sessionID, segmentID) else { return }
+                segment.completion.streamStopped = true
+                if usable { outputFinished(sessionID, segmentID, error: error) }
+                else { captureFailed(sessionID, segmentID, error ?? MediaCaptureError.noVideo) }
+            }
+        }
+        segment.media = capture
+        segment.url = url
+        segment.completion.outputPending = true
+        capture.start(target, to: url)
+    }
+
     func togglePause() {
         guard let session else { return }
         switch session.phase {
@@ -361,6 +434,7 @@ final class Recorder {
         guard let session else {
             if recovery.isSaving { showRecovery() }
             else if let picker { picker.finish(nil) }
+            else if let mediaPicker { mediaPicker.close() }
             else { preparation?.cancel() }
             return
         }
@@ -380,6 +454,12 @@ final class Recorder {
 
     private func requestStop(_ session: Session, segment: CaptureSegment) {
         guard session.isClosing else { return }
+        if let media = segment.media, !segment.completion.streamStopped {
+            guard !segment.stopIssued else { return }
+            segment.stopIssued = true
+            media.stop()
+            return
+        }
         if segment.stream == nil { segment.completion.streamStopped = true }
         if segment.completion.streamStopped {
             finishSegment(session, segment: segment)
@@ -444,8 +524,9 @@ final class Recorder {
         if session.isClosing {
             requestStop(session, segment: segment)
         } else if session.phase == .starting || session.phase == .resuming {
-            if session.phase == .starting {
-                recent.remember(session.target)
+            if session.phase == .starting { AppOptions.shared.track(.recordingStarted) }
+            if session.phase == .starting, case let .screen(target, _) = session.source {
+                recent.remember(target)
                 startPluginHooks(session)
             }
             session.watchdog?.cancel()
@@ -453,14 +534,15 @@ final class Recorder {
         }
     }
 
-    func outputFinished(_ sessionID: UUID, _ segmentID: UUID) {
+    func outputFinished(_ sessionID: UUID, _ segmentID: UUID, error: (any Error)? = nil) {
         guard let (session, segment) = current(sessionID, segmentID),
               segment.completion.outputPending, let url = segment.url else { return }
         captureLog.info("output-finished phase=\(session.phase.rawValue, privacy: .public)")
         segment.completion.outputPending = false
         do { try recovery.finishPart(session.id, url: url) }
         catch { fail(session, error); return }
-        if session.isClosing { finishSegment(session, segment: segment) }
+        if let error { fail(session, error) }
+        else if session.isClosing { finishSegment(session, segment: segment) }
         else { beginStopping(session) }
     }
 
@@ -630,6 +712,7 @@ final class Recorder {
             guard let self else { return }
             switch result {
             case .success(let url):
+                AppOptions.shared.track(.recordingSaved)
                 addToHistory(url, recording: id)
                 if quitWhenSaved { quit() }
                 else { publishState(); editor.showRecording(url) }
@@ -693,7 +776,7 @@ final class Recorder {
             default: .ready
             }
         } else if committingSelection { status = .starting }
-        else if picker != nil || preparation != nil { status = .selecting }
+        else if picker != nil || mediaPicker != nil || preparation != nil { status = .selecting }
         else { status = recovery.hasInterruptedRecordings || !recovery.loadIssues.isEmpty ? .recovery : .ready }
         RecorderMenu.shared.update(status)
     }
@@ -722,6 +805,7 @@ final class Recorder {
     func quit() { requestExit?() }
     func dismissPicker() {
         if let picker { picker.finish(nil) }
+        else if let mediaPicker { mediaPicker.close() }
         else if !committingSelection { preparation?.cancel() }
     }
     var recordedDuration: Duration { session?.elapsed ?? .zero }
@@ -766,22 +850,34 @@ final class Recorder {
         }
         preparation?.cancel()
         picker?.finish(nil)
+        mediaPicker?.close()
         return true
     }
 
-    private func showPermissionHelp(microphone: Bool = false) -> Bool {
+    private enum Permission: String { case screen = "ScreenCapture", camera = "Camera", microphone = "Microphone" }
+
+    private func showPermissionHelp(_ permission: Permission) -> Bool {
+        let microphone = permission == .microphone
         let alert = NSAlert()
-        alert.messageText = microphone ? "Allow Kap2 to use the microphone" : "Allow Kap2 to record your screen"
-        alert.informativeText = microphone
-            ? "Allow Kap2 in System Settings > Privacy & Security > Microphone, or continue this recording without a microphone."
-            : "Allow Kap2 in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Kap2."
+        switch permission {
+        case .microphone:
+            alert.messageText = "Allow Kap2 to use the microphone"
+            alert.informativeText = "Allow Kap2 in System Settings > Privacy & Security > Microphone, or continue this recording without a microphone."
+        case .camera:
+            alert.messageText = "Allow Kap2 to use the camera"
+            alert.informativeText = "Allow Kap2 in System Settings > Privacy & Security > Camera for the selected video input. Then try recording again."
+        case .screen:
+            alert.messageText = "Allow Kap2 to record your screen"
+            alert.informativeText = "Allow Kap2 in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Kap2."
+        }
         alert.addButton(withTitle: "Open System Settings")
-        alert.addButton(withTitle: microphone ? "Continue Without Microphone" : "Later")
+        let alternative = alert.addButton(withTitle: microphone ? "Continue Without Microphone" : "Later")
         if microphone { alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}" }
+        else { alternative.keyEquivalent = "\u{1b}" }
         NSApp.activate(ignoringOtherApps: true)
         let response = alert.runModal()
         if response == .alertFirstButtonReturn,
-           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(microphone ? "Microphone" : "ScreenCapture")") {
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(permission.rawValue)") {
             NSWorkspace.shared.open(url)
         }
         return microphone && response == .alertSecondButtonReturn
@@ -796,11 +892,15 @@ final class Recorder {
     }
 }
 
+private enum RecordingSource {
+    case screen(CaptureTarget, AudioSources)
+    case media(MediaCaptureTarget)
+}
+
 @MainActor
 private final class Session {
     let id: UUID
-    let target: CaptureTarget
-    let audio: AudioSources
+    let source: RecordingSource
     var pixelSize: (Int, Int)?
     var segment: CaptureSegment?
     var watchdog: Task<Void, Never>?
@@ -825,10 +925,9 @@ private final class Session {
 
     var isClosing: Bool { phase == .pausing || phase == .stopping || phase == .failed }
 
-    init(id: UUID, target: CaptureTarget, audio: AudioSources) {
+    init(id: UUID, source: RecordingSource) {
         self.id = id
-        self.target = target
-        self.audio = audio
+        self.source = source
     }
 }
 
@@ -836,6 +935,7 @@ private final class Session {
 private final class CaptureSegment {
     let id = UUID()
     var stream: SCStream?
+    var media: MediaCapture?
     // Keep both objects alive until the stream and writer finish independently.
     var output: SCRecordingOutput?
     var delegate: CaptureDelegate?

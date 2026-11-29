@@ -48,6 +48,7 @@ final class Editor: NSWindowController {
     private var exportTask: Task<Void, Never>?
     private var activeHistoryExport: UUID?
     private var lastExportDirectory: URL?
+    private var preferredExportFolder = AppOptions.shared.exportFolder
     private enum Destination: Equatable {
         case disk, clipboard, application, plugin(String)
 
@@ -69,6 +70,7 @@ final class Editor: NSWindowController {
         let size: ExportSize
         let fps: Int
         let loops: Bool
+        let lossyGIF: Bool
         let crop: CGRect?
         let muteAudio: Bool
         let destination: Destination
@@ -274,6 +276,8 @@ final class Editor: NSWindowController {
                                                name: RecordingLibrary.issue, object: library)
         NotificationCenter.default.addObserver(self, selector: #selector(pluginsChanged),
                                                name: KapPlugins.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(optionsChanged),
+                                               name: AppOptions.changed, object: nil)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -358,7 +362,7 @@ final class Editor: NSWindowController {
                 exportScale = boundedScale(saved.exportScale ?? (format == .gif ? min(1, Double(saved.gifSide) / longestSide) : 1))
                 editPlugin = saved.editPlugin
                 loopOverride = saved.exportLoops
-                loopExport.state = (loopOverride ?? true) ? .on : .off
+                loopExport.state = (loopOverride ?? AppOptions.shared.loopExports) ? .on : .off
                 updateEditPluginButton()
                 reloadDestinations(preferred: saved.exportDestination)
                 refreshExportSize()
@@ -437,7 +441,7 @@ final class Editor: NSWindowController {
 
     private var gifSettings: GIFSettings {
         GIFSettings(longestSide: max(outputSize.width, outputSize.height), fps: exportFPS,
-                    outputSize: outputSize, loops: loopExport.state == .on)
+                    outputSize: outputSize, loops: loopExport.state == .on, lossy: AppOptions.shared.lossyGIF)
     }
 
     @objc private func exportNumberChanged(_ field: NSTextField) {
@@ -517,6 +521,16 @@ final class Editor: NSWindowController {
         persistEdits()
     }
 
+    @objc private func optionsChanged() {
+        let options = AppOptions.shared
+        if preferredExportFolder != options.exportFolder {
+            preferredExportFolder = options.exportFolder
+            lastExportDirectory = nil
+        }
+        if loopOverride == nil { loopExport.state = options.loopExports ? .on : .off }
+        scheduleGIFEstimate()
+    }
+
     @objc private func pluginsChanged() {
         reloadDestinations()
         updateEditPluginButton()
@@ -572,7 +586,7 @@ final class Editor: NSWindowController {
         window?.makeFirstResponder(nil)
         chooseDestination(ExportRequest(source: source, format: selectedFormat,
             range: CMTimeRange(start: time(timeline.start), end: time(timeline.end)),
-            size: outputSize, fps: exportFPS, loops: loopExport.state == .on,
+            size: outputSize, fps: exportFPS, loops: loopExport.state == .on, lossyGIF: AppOptions.shared.lossyGIF,
             crop: crop, muteAudio: muteAudio,
             destination: selectedDestination, editPlugin: editPlugin))
     }
@@ -623,9 +637,10 @@ final class Editor: NSWindowController {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [request.format.contentType]
         panel.canCreateDirectories = true
-        let defaultFolder = RecordingLibrary.recordingsDirectory
-        try? FileManager.default.createDirectory(at: defaultFolder, withIntermediateDirectories: true)
-        panel.directoryURL = lastExportDirectory ?? defaultFolder
+        if preferredExportFolder == RecordingLibrary.recordingsDirectory {
+            try? FileManager.default.createDirectory(at: preferredExportFolder, withIntermediateDirectories: true)
+        }
+        panel.directoryURL = lastExportDirectory ?? preferredExportFolder
         panel.nameFieldStringValue = filename
         selectingDestination = true
         syncPlayback()
@@ -714,7 +729,7 @@ final class Editor: NSWindowController {
                     throw KapPluginError("The selected edit plugin is unavailable.")
                 }
                 try await request.format.write(source: source, destination: destination, range: range,
-                                                crop: crop,
+                                                gifSettings: GIFSettings(lossy: request.lossyGIF), crop: crop,
                                                 muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
                 try Task.checkCancellation()
                 var status: String?
@@ -753,6 +768,7 @@ final class Editor: NSWindowController {
                             let alternateFile = target.appending(path: destination.deletingPathExtension().lastPathComponent)
                                 .appendingPathExtension(alternate.fileExtension)
                             try await alternate.write(source: exportSource, destination: alternateFile, range: exportRange,
+                                gifSettings: GIFSettings(lossy: request.lossyGIF),
                                 crop: exportCrop, muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
                             return alternateFile
                         }
@@ -763,11 +779,13 @@ final class Editor: NSWindowController {
                 }
                 completed = true
                 history.finish(historyID, status: .completed, detail: status)
+                AppOptions.shared.track(.exportCompleted)
                 if !resultView.isHidden { resultView.show(destination, format: request.format, status: status) }
             } catch {
                 let canceled = Task.isCancelled || error is CancellationError
                 history.finish(historyID, status: canceled ? .canceled : .failed,
                                detail: canceled ? nil : error.localizedDescription)
+                if !canceled { AppOptions.shared.track(.exportFailed) }
                 if !resultView.isHidden {
                     resultView.fail(canceled ? "Export canceled" : "Export failed. \(error.localizedDescription)")
                 }
