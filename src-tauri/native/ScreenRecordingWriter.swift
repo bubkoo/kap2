@@ -16,14 +16,24 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     private let frameDuration: CMTime
     private let onEvent: @MainActor @Sendable (Event) -> Void
 
-    private var audioInputs: [SCStreamOutputType: AVAssetWriterInput] = [:]
+    private struct AudioTrack {
+        let input: AVAssetWriterInput
+        var format: AVAudioFormat
+        var sourceFormat: CMFormatDescription?
+        var end: CMTime
+        var silenceEnd: CMTime?
+    }
+
+    private static let audioLag = CMTime(value: 1, timescale: 2)
+    private static let heartbeat = CMTime(value: 1, timescale: 1)
+    private var audioTracks: [SCStreamOutputType: AudioTrack] = [:]
     private var pendingAudio: [SCStreamOutputType: [CMSampleBuffer]] = [:]
     private var firstVideo: CMSampleBuffer?
     private var lastVideo: CMSampleBuffer?
     private var startTime: CMTime?
-    private var lastAudioEnd: CMTime?
+    private var audioCheckpoint: CMTime?
     private var captureClock: CMClock?
-    private var stillFrameTimer: DispatchSourceTimer?
+    private var heartbeatTimer: DispatchSourceTimer?
     private var closing = false
 
     init(url: URL, width: Int, height: Int, frameDuration: CMTime, prefersHEVC: Bool,
@@ -130,35 +140,54 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         }
         guard buffer.presentationTimeStamp >= startTime else { return }
         if type == .screen {
+            advanceAudio(at: buffer.presentationTimeStamp)
+            guard !closing else { return }
             appendVideo(buffer)
-        } else if let input = audioInputs[type], input.isReadyForMoreMediaData {
-            if input.append(buffer) {
-                let end = buffer.presentationTimeStamp + buffer.duration
-                if end.isNumeric { lastAudioEnd = max(lastAudioEnd ?? end, end) }
-            } else {
-                fail(writer.error ?? WriterError.write)
+        } else if var track = audioTracks[type], track.input.isReadyForMoreMediaData {
+            let time = buffer.presentationTimeStamp
+            // A delayed callback can arrive after this interval has been filled.
+            if let silenceEnd = track.silenceEnd, time < silenceEnd { return }
+            if let source = buffer.formatDescription, source !== track.sourceFormat {
+                track.format = AVAudioFormat(cmAudioFormatDescription: source)
+                track.sourceFormat = source
             }
+            if time - track.end > Self.audioLag {
+                guard fillSilence(in: &track, through: time) else { return }
+                audioTracks[type] = track
+                guard track.input.isReadyForMoreMediaData else { return }
+            }
+            guard track.input.append(buffer) else {
+                fail(writer.error ?? WriterError.write)
+                return
+            }
+            let duration = buffer.duration.isNumeric && buffer.duration > .zero
+                ? buffer.duration
+                : CMTime(value: Int64(buffer.numSamples), timescale: CMTimeScale(track.format.sampleRate))
+            track.end = max(track.end, time + duration)
+            audioTracks[type] = track
         }
     }
 
     private func startWriting() {
         guard !closing, startTime == nil, let firstVideo else { return }
+        let start = firstVideo.presentationTimeStamp
         for type in audioTypes {
             let source = pendingAudio[type]?.first?.formatDescription
-            let format = source.flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }
+            guard let format = source.map(AVAudioFormat.init(cmAudioFormatDescription:))
+                ?? AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: type == .audio ? 2 : 1)
+            else { fail(WriterError.configuration); return }
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: format?.mSampleRate ?? 48_000,
-                AVNumberOfChannelsKey: format.map { min(2, max(1, Int($0.mChannelsPerFrame))) } ?? (type == .audio ? 2 : 1),
+                AVSampleRateKey: format.sampleRate,
+                AVNumberOfChannelsKey: min(2, max(1, Int(format.channelCount))),
                 AVEncoderBitRateKey: type == .audio ? 160_000 : 96_000,
             ], sourceFormatHint: source)
             input.expectsMediaDataInRealTime = true
             guard writer.canAdd(input) else { fail(WriterError.configuration); return }
             writer.add(input)
-            audioInputs[type] = input
+            audioTracks[type] = AudioTrack(input: input, format: format, sourceFormat: source, end: start)
         }
         guard writer.status == .writing || writer.startWriting() else { fail(writer.error ?? WriterError.write); return }
-        let start = firstVideo.presentationTimeStamp
         writer.startSession(atSourceTime: start)
         startTime = start
         self.firstVideo = nil
@@ -168,6 +197,51 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         }
     }
 
+    private func advanceAudio(at time: CMTime) {
+        guard !audioTracks.isEmpty, let startTime,
+              time - (audioCheckpoint ?? startTime) >= Self.heartbeat else { return }
+        audioCheckpoint = time
+        // Each enabled track must advance for AVAssetWriter to close its movie fragments.
+        let limit = time - Self.audioLag
+        for type in audioTypes {
+            guard var track = audioTracks[type], track.end < limit else { continue }
+            guard fillSilence(in: &track, through: limit) else { return }
+            audioTracks[type] = track
+        }
+    }
+
+    private func fillSilence(in track: inout AudioTrack, through time: CMTime) -> Bool {
+        guard track.input.isReadyForMoreMediaData else { return true }
+        let rate = CMTimeScale(track.format.sampleRate)
+        let pending = (time - track.end).convertScale(rate, method: .roundTowardZero).value
+        let count = min(Int64(rate) * 2, pending)
+        guard count > 0 else { return true }
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: track.format, frameCapacity: AVAudioFrameCount(count)) else {
+            fail(WriterError.write)
+            return false
+        }
+        pcm.frameLength = AVAudioFrameCount(count)
+        for channel in UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList) {
+            if let data = channel.mData { memset(data, 0, Int(channel.mDataByteSize)) }
+        }
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: rate),
+                                        presentationTimeStamp: track.end, decodeTimeStamp: .invalid)
+        var output: CMSampleBuffer?
+        guard CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: nil, dataReady: false,
+            makeDataReadyCallback: nil, refcon: nil, formatDescription: track.format.formatDescription,
+            sampleCount: Int(count), sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &output) == noErr, let output,
+            CMSampleBufferSetDataBufferFromAudioBufferList(output, blockBufferAllocator: kCFAllocatorDefault,
+                blockBufferMemoryAllocator: kCFAllocatorDefault, flags: 0, bufferList: pcm.audioBufferList) == noErr,
+            CMSampleBufferSetDataReady(output) == noErr, track.input.append(output) else {
+            fail(writer.error ?? WriterError.write)
+            return false
+        }
+        track.end = track.end + CMTime(value: count, timescale: rate)
+        track.silenceEnd = track.end
+        return true
+    }
+
     private func appendVideo(_ buffer: CMSampleBuffer) {
         guard videoInput.isReadyForMoreMediaData else { return }
         if let lastVideo, buffer.presentationTimeStamp <= lastVideo.presentationTimeStamp { return }
@@ -175,12 +249,12 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         let isFirstFrame = lastVideo == nil
         lastVideo = buffer
         if isFirstFrame {
-            startStillFrameTimer()
+            startHeartbeat()
             notify(.started)
         }
     }
 
-    private func startStillFrameTimer() {
+    private func startHeartbeat() {
         guard let captureClock else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(100))
@@ -189,11 +263,12 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
             // ScreenCaptureKit can send only idle frames on a static desktop. Advance
             // the writer without encoding at full frame rate when nothing changes.
             let time = CMClockGetTime(captureClock) - CMTime(value: 1, timescale: 4)
-            if time - lastVideo.presentationTimeStamp >= CMTime(value: 1, timescale: 1) {
+            advanceAudio(at: time)
+            if !closing, time - lastVideo.presentationTimeStamp >= Self.heartbeat {
                 repeatLastFrame(at: time)
             }
         }
-        stillFrameTimer = timer
+        heartbeatTimer = timer
         timer.resume()
     }
 
@@ -219,6 +294,7 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         }
         let lastTime = lastVideo.presentationTimeStamp
         let videoEnd = lastTime + frameDuration
+        let lastAudioEnd = audioTracks.values.map(\.end).max()
         let end = max(videoEnd, time ?? lastAudioEnd ?? videoEnd)
         // A static desktop can go several seconds without a new screen frame.
         let finalFrameTime = end - frameDuration
@@ -227,12 +303,12 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
             guard !closing else { return }
         }
         closing = true
-        stillFrameTimer?.cancel()
-        stillFrameTimer = nil
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
         self.lastVideo = nil
         writer.endSession(atSourceTime: end)
         videoInput.markAsFinished()
-        for input in audioInputs.values { input.markAsFinished() }
+        for track in audioTracks.values { track.input.markAsFinished() }
         writer.finishWriting {
             self.queue.async {
                 self.notify(.finished(self.writer.status == .completed ? nil : self.writer.error ?? WriterError.write))
@@ -243,8 +319,8 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     private func fail(_ error: any Error) {
         guard !closing else { return }
         closing = true
-        stillFrameTimer?.cancel()
-        stillFrameTimer = nil
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
         firstVideo = nil
         lastVideo = nil
         pendingAudio.removeAll()

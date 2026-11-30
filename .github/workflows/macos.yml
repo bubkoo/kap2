@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+# Use the SDK with ScreenCaptureKit's Swift 6 concurrency annotations on macOS 15.
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+
 jobs:
   validate:
     runs-on: macos-15

@@ -278,7 +278,11 @@ actor SaveGate {
         while let index = samples.indices.filter({ samples[$0] != nil }).min(by: {
             samples[$0]!.presentationTimeStamp < samples[$1]!.presentationTimeStamp
         }), let sample = samples[index] {
-            writer.queue.sync { writer.append(sample, type: types[index]) }
+            let time = sample.presentationTimeStamp.seconds
+            // A stopped system audio source can leave other tracks producing data.
+            if types[index] != .audio || time < 6 || time >= 27 {
+                writer.queue.sync { writer.append(sample, type: types[index]) }
+            }
             samples[index] = outputs[index].copyNextSampleBuffer()
             try await Task.sleep(for: .milliseconds(2))
         }

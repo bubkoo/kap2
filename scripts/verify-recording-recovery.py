@@ -76,6 +76,14 @@ def check_colors_and_audio(path):
     return {'sampled_rgb': colors, 'sampled_audio_hz': frequencies}
 
 
+def audio_rms(path, track, time):
+    raw = run('ffmpeg', '-v', 'error', '-ss', str(time), '-i', str(path), '-t', '0.5',
+              '-map', f'0:a:{track}', '-ar', '8000', '-ac', '1', '-f', 'f32le', '-')
+    samples = struct.unpack(f'{len(raw)//4}f', raw)
+    assert len(samples) >= 3900, (track, time, len(samples))
+    return math.sqrt(sum(value * value for value in samples) / len(samples))
+
+
 def verify(root):
     first, second = root / 'red.mp4', root / 'blue.mov'
     encode(first, 'red', 500)
@@ -102,10 +110,15 @@ def verify(root):
     partial = root / 'recovered-fragments.mp4'
     info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(partial)))
     duration = float(info['format']['duration'])
-    assert 20 < duration < 36, duration
+    assert 30 < duration < 36, duration
     assert sum(s['codec_type'] == 'audio' for s in info['streams']) == 2, info
     run('ffmpeg', '-v', 'error', '-xerror', '-nostdin', '-i', str(partial), '-map', '0', '-f', 'null', '-')
-    results.append({'file': partial.name, 'duration': duration, 'audio_tracks': 2, 'decoded': True})
+    assert audio_rms(partial, 0, 3) > 0.05
+    assert audio_rms(partial, 0, 14) < 0.001
+    assert audio_rms(partial, 1, 14) > 0.05
+    assert audio_rms(partial, 0, 29) > 0.05
+    results.append({'file': partial.name, 'duration': duration, 'audio_tracks': 2, 'decoded': True,
+                    'audio_dropout_recovered': True})
     (root / 'results.json').write_text(json.dumps(results, indent=2))
     print(json.dumps(results, indent=2))
 
