@@ -39,15 +39,16 @@ actor SaveGate {
             for index in 0..<count { _ = try add(store, record.id, index == 0 ? first : second, finished: true) }
             return (store, record.id)
         }
-        if mode == "fragmented" {
+        if mode == "fragmented" || mode == "fragmented-late-audio" {
             let store = RecordingRecovery(directory: root.appending(path: mode))
-            let record = try store.create(destination: root.appending(path: "recovered-fragments.mp4"), capturing: true)
+            let record = try store.create(destination: root.appending(path: "recovered-\(mode).mp4"), capturing: true)
             let part = try store.beginPart(record.id, fragmented: true)
             try store.setPhase(record.id, .recording)
             let writer = try ScreenRecordingWriter(url: part, width: 320, height: 180,
                 frameDuration: CMTime(value: 1, timescale: 30), prefersHEVC: false,
                 systemAudio: true, microphone: true) { _ in }
-            try await appendFixture(first, to: writer)
+            let systemAudioGap: Range<Double> = mode == "fragmented" ? 6..<27 : (-Double.infinity)..<14
+            try await appendFixture(first, to: writer, systemAudioGap: systemAudioGap)
             // Leave the writer open while the parent terminates this capture process.
             withExtendedLifetime(writer) {
                 print("READY \(record.id)")
@@ -94,16 +95,18 @@ actor SaveGate {
         }
         guard mode == "verify" else { return }
 
-        let fragments = RecordingRecovery(directory: root.appending(path: "fragmented"))
-        let partial = fragments.pending.first!
-        check(partial.phase == .interrupted && partial.completedCount == 0 && partial.hasRecoveryCandidates)
-        let partialSource = partial.parts[0].readableURL(in: fragments.folder(partial.id))
-        let partialStamp = try RecoveryFileStamp(partialSource)
-        await (try fragments.save(partial.id)).value
-        check(fragments.records[partial.id]?.phase == .saved)
-        check(fragments.records[partial.id]?.issue?.contains("Recovered playable fragments") == true)
-        check(try RecoveryFileStamp(partialSource) == partialStamp)
-        check(try RecoveryFileStamp(partial.destination) != partialStamp)
+        for mode in ["fragmented", "fragmented-late-audio"] {
+            let fragments = RecordingRecovery(directory: root.appending(path: mode))
+            let partial = fragments.pending.first!
+            check(partial.phase == .interrupted && partial.completedCount == 0 && partial.hasRecoveryCandidates)
+            let partialSource = partial.parts[0].readableURL(in: fragments.folder(partial.id))
+            let partialStamp = try RecoveryFileStamp(partialSource)
+            await (try fragments.save(partial.id)).value
+            check(fragments.records[partial.id]?.phase == .saved)
+            check(fragments.records[partial.id]?.issue?.contains("Recovered playable fragments") == true)
+            check(try RecoveryFileStamp(partialSource) == partialStamp)
+            check(try RecoveryFileStamp(partial.destination) != partialStamp)
+        }
 
         let crashed = RecordingRecovery(directory: root.appending(path: "seed"))
         let interrupted = crashed.pending.first!
@@ -256,7 +259,8 @@ actor SaveGate {
         print("PASS capture and save interruption, publication reconciliation, retry, no overwrite, damaged/missing/active inputs, delayed cancellation, late completion, source changes, corrupt logs")
     }
 
-    private static func appendFixture(_ url: URL, to writer: ScreenRecordingWriter) async throws {
+    private static func appendFixture(_ url: URL, to writer: ScreenRecordingWriter,
+                                      systemAudioGap: Range<Double>) async throws {
         let asset = AVURLAsset(url: url)
         let video = try await asset.loadTracks(withMediaType: .video).first!
         let audio = try await asset.loadTracks(withMediaType: .audio)
@@ -280,7 +284,7 @@ actor SaveGate {
         }), let sample = samples[index] {
             let time = sample.presentationTimeStamp.seconds
             // A stopped system audio source can leave other tracks producing data.
-            if types[index] != .audio || time < 6 || time >= 27 {
+            if types[index] != .audio || !systemAudioGap.contains(time) {
                 writer.queue.sync { writer.append(sample, type: types[index]) }
             }
             samples[index] = outputs[index].copyNextSampleBuffer()

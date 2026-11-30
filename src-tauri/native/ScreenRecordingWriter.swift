@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import ScreenCaptureKit
 import VideoToolbox
 
@@ -18,10 +19,56 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
 
     private struct AudioTrack {
         let input: AVAssetWriterInput
-        var format: AVAudioFormat
+        let format: AVAudioFormat
         var sourceFormat: CMFormatDescription?
+        var converter: AVAudioConverter?
         var end: CMTime
         var silenceEnd: CMTime?
+
+        mutating func normalize(_ buffer: CMSampleBuffer) throws -> CMSampleBuffer? {
+            // The encoder's PCM format stays fixed once writing starts, including when
+            // the first real samples arrive after a track has begun with silence.
+            if let source = buffer.formatDescription, source !== sourceFormat {
+                if sourceFormat.map({ CFEqual($0, source) }) != true {
+                    let incoming = AVAudioFormat(cmAudioFormatDescription: source)
+                    if incoming == format {
+                        converter = nil
+                    } else {
+                        guard let conversion = AVAudioConverter(from: incoming, to: format)
+                        else { throw WriterError.configuration }
+                        conversion.primeMethod = .none
+                        converter = conversion
+                    }
+                }
+                sourceFormat = source
+            }
+            guard let converter else { return buffer }
+            let count = AVAudioFrameCount(buffer.numSamples)
+            let capacity = AVAudioFrameCount(ceil(Double(count) * format.sampleRate / converter.inputFormat.sampleRate))
+            guard let source = AVAudioPCMBuffer(pcmFormat: converter.inputFormat, frameCapacity: count),
+                  let result = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity)
+            else { throw WriterError.configuration }
+            source.frameLength = count
+            guard CMSampleBufferCopyPCMDataIntoAudioBufferList(buffer, at: 0, frameCount: Int32(count),
+                into: source.mutableAudioBufferList) == noErr else { throw WriterError.write }
+            // The copied PCM buffer is handed to the converter once through the input block.
+            let pending = OSAllocatedUnfairLock(uncheckedState: Optional(source))
+            var error: NSError?
+            let status = converter.convert(to: result, error: &error) { _, status in
+                let next = pending.withLockUnchecked { buffer in
+                    let sample = buffer
+                    buffer = nil
+                    return sample
+                }
+                status.pointee = next == nil ? .noDataNow : .haveData
+                return next
+            }
+            guard status != .error else { throw error ?? WriterError.write }
+            guard result.frameLength > 0 else { return nil }
+            guard let sample = ScreenRecordingWriter.makeAudioSample(result, at: buffer.presentationTimeStamp)
+            else { throw WriterError.write }
+            return sample
+        }
     }
 
     private static let audioLag = CMTime(value: 1, timescale: 2)
@@ -143,28 +190,33 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
             advanceAudio(at: buffer.presentationTimeStamp)
             guard !closing else { return }
             appendVideo(buffer)
-        } else if var track = audioTracks[type], track.input.isReadyForMoreMediaData {
-            let time = buffer.presentationTimeStamp
-            // A delayed callback can arrive after this interval has been filled.
-            if let silenceEnd = track.silenceEnd, time < silenceEnd { return }
-            if let source = buffer.formatDescription, source !== track.sourceFormat {
-                track.format = AVAudioFormat(cmAudioFormatDescription: source)
-                track.sourceFormat = source
-            }
-            if time - track.end > Self.audioLag {
-                guard fillSilence(in: &track, through: time) else { return }
-                audioTracks[type] = track
-                guard track.input.isReadyForMoreMediaData else { return }
-            }
-            guard track.input.append(buffer) else {
-                fail(writer.error ?? WriterError.write)
-                return
-            }
-            let duration = buffer.duration.isNumeric && buffer.duration > .zero
-                ? buffer.duration
-                : CMTime(value: Int64(buffer.numSamples), timescale: CMTimeScale(track.format.sampleRate))
-            track.end = max(track.end, time + duration)
+        } else {
+            appendAudio(buffer, type: type)
+        }
+    }
+
+    private func appendAudio(_ buffer: CMSampleBuffer, type: SCStreamOutputType) {
+        guard var track = audioTracks[type], track.input.isReadyForMoreMediaData else { return }
+        let time = buffer.presentationTimeStamp
+        // A delayed callback can arrive after this interval has been filled.
+        if let silenceEnd = track.silenceEnd, time < silenceEnd { return }
+        if time - track.end > Self.audioLag {
+            guard fillSilence(in: &track, through: time) else { return }
             audioTracks[type] = track
+            guard track.input.isReadyForMoreMediaData else { return }
+        }
+        do {
+            let sample = try track.normalize(buffer)
+            if let sample {
+                guard track.input.append(sample) else { throw writer.error ?? WriterError.write }
+                let duration = sample.duration.isNumeric && sample.duration > .zero
+                    ? sample.duration
+                    : CMTime(value: Int64(sample.numSamples), timescale: CMTimeScale(track.format.sampleRate))
+                track.end = max(track.end, time + duration)
+            }
+            audioTracks[type] = track
+        } catch {
+            fail(error)
         }
     }
 
@@ -224,22 +276,27 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         for channel in UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList) {
             if let data = channel.mData { memset(data, 0, Int(channel.mDataByteSize)) }
         }
-        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: rate),
-                                        presentationTimeStamp: track.end, decodeTimeStamp: .invalid)
-        var output: CMSampleBuffer?
-        guard CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: nil, dataReady: false,
-            makeDataReadyCallback: nil, refcon: nil, formatDescription: track.format.formatDescription,
-            sampleCount: Int(count), sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &output) == noErr, let output,
-            CMSampleBufferSetDataBufferFromAudioBufferList(output, blockBufferAllocator: kCFAllocatorDefault,
-                blockBufferMemoryAllocator: kCFAllocatorDefault, flags: 0, bufferList: pcm.audioBufferList) == noErr,
-            CMSampleBufferSetDataReady(output) == noErr, track.input.append(output) else {
+        guard let sample = Self.makeAudioSample(pcm, at: track.end), track.input.append(sample) else {
             fail(writer.error ?? WriterError.write)
             return false
         }
         track.end = track.end + CMTime(value: count, timescale: rate)
         track.silenceEnd = track.end
         return true
+    }
+
+    private static func makeAudioSample(_ pcm: AVAudioPCMBuffer, at time: CMTime) -> CMSampleBuffer? {
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(pcm.format.sampleRate)),
+                                        presentationTimeStamp: time, decodeTimeStamp: .invalid)
+        var output: CMSampleBuffer?
+        guard CMSampleBufferCreate(allocator: kCFAllocatorDefault, dataBuffer: nil, dataReady: false,
+            makeDataReadyCallback: nil, refcon: nil, formatDescription: pcm.format.formatDescription,
+            sampleCount: Int(pcm.frameLength), sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &output) == noErr, let output,
+            CMSampleBufferSetDataBufferFromAudioBufferList(output, blockBufferAllocator: kCFAllocatorDefault,
+                blockBufferMemoryAllocator: kCFAllocatorDefault, flags: 0, bufferList: pcm.audioBufferList) == noErr,
+            CMSampleBufferSetDataReady(output) == noErr else { return nil }
+        return output
     }
 
     private func appendVideo(_ buffer: CMSampleBuffer) {

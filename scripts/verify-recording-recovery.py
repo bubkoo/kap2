@@ -76,12 +76,12 @@ def check_colors_and_audio(path):
     return {'sampled_rgb': colors, 'sampled_audio_hz': frequencies}
 
 
-def audio_rms(path, track, time):
+def audio_rms(path, track, time, source_rate):
     raw = run('ffmpeg', '-v', 'error', '-ss', str(time), '-i', str(path), '-t', '0.5',
               '-map', f'0:a:{track}', '-ar', '8000', '-ac', '1', '-f', 'f32le', '-')
     samples = struct.unpack(f'{len(raw)//4}f', raw)
     # A seek can trim one AAC packet at the start of the half-second window.
-    assert len(samples) >= 4000 - math.ceil(1024 * 8000 / 48000), (track, time, len(samples))
+    assert len(samples) >= 4000 - math.ceil(1024 * 8000 / source_rate), (track, time, len(samples))
     return math.sqrt(sum(value * value for value in samples) / len(samples))
 
 
@@ -96,11 +96,12 @@ def verify(root):
         str(REPO / 'scripts/verify-recovery.swift'), '-o', str(executable))
     capture_fixture = root / 'capture-input.mp4'
     run('ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30',
-        '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=48000',
+        '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=44100',
         '-f', 'lavfi', '-i', 'sine=frequency=900:sample_rate=48000',
         '-t', '36', '-map', '0:v', '-map', '1:a', '-map', '2:a',
         '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(capture_fixture))
-    killed_seed(executable, 'fragmented', root, capture_fixture, second)
+    for mode in ['fragmented', 'fragmented-late-audio']:
+        killed_seed(executable, mode, root, capture_fixture, second)
     for mode in ['seed', 'saving', 'publish']:
         killed_seed(executable, mode, root, first, second)
     print(run(str(executable), 'verify', str(root), str(first), str(second)).decode().strip())
@@ -108,18 +109,22 @@ def verify(root):
                [('seed.mp4', 2), ('saving.mp4', 2), ('publish.mp4', 2), ('retried.mp4', 1),
                 ('missing/retried-write.mp4', 1), ('partial.mp4', 1), ('delayed.mp4', 1)]]
     results.append(check_colors_and_audio(root / 'seed.mp4'))
-    partial = root / 'recovered-fragments.mp4'
-    info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(partial)))
-    duration = float(info['format']['duration'])
-    assert 30 < duration < 36, duration
-    assert sum(s['codec_type'] == 'audio' for s in info['streams']) == 2, info
-    run('ffmpeg', '-v', 'error', '-xerror', '-nostdin', '-i', str(partial), '-map', '0', '-f', 'null', '-')
-    assert audio_rms(partial, 0, 3) > 0.05
-    assert audio_rms(partial, 0, 14) < 0.001
-    assert audio_rms(partial, 1, 14) > 0.05
-    assert audio_rms(partial, 0, 29) > 0.05
-    results.append({'file': partial.name, 'duration': duration, 'audio_tracks': 2, 'decoded': True,
-                    'audio_dropout_recovered': True})
+    for mode, silent_time, audible_time, system_rate in [
+        ('fragmented', 14, 29, 44100),
+        ('fragmented-late-audio', 3, 18, 48000),
+    ]:
+        partial = root / f'recovered-{mode}.mp4'
+        info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(partial)))
+        duration = float(info['format']['duration'])
+        assert 30 < duration < 36, (mode, duration)
+        tracks = [stream for stream in info['streams'] if stream['codec_type'] == 'audio']
+        assert [int(track['sample_rate']) for track in tracks] == [system_rate, 48000], info
+        run('ffmpeg', '-v', 'error', '-xerror', '-nostdin', '-i', str(partial), '-map', '0', '-f', 'null', '-')
+        assert audio_rms(partial, 0, silent_time, system_rate) < 0.001, mode
+        assert audio_rms(partial, 1, silent_time, 48000) > 0.05, mode
+        assert audio_rms(partial, 0, audible_time, system_rate) > 0.05, mode
+        results.append({'file': partial.name, 'duration': duration, 'audio_tracks': 2, 'decoded': True,
+                        'audio_dropout_recovered': True})
     (root / 'results.json').write_text(json.dumps(results, indent=2))
     print(json.dumps(results, indent=2))
 
