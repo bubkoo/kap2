@@ -54,7 +54,7 @@ Kap2 opens Recording Recovery when starting, pausing or stopping takes longer th
 
 ## Develop
 
-Requires Apple Silicon, macOS 15 or newer, Node.js, Rust, and Apple Command Line Tools with a macOS 15 or newer SDK.
+Requires Apple Silicon, macOS 15 or newer, Node.js, Rust, and a Swift 6 toolchain with the macOS 26.2 SDK. CI uses Xcode 26.2 and tests the resulting build on macOS 15.
 
 ```sh
 npm ci

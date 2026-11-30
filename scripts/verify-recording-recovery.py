@@ -80,7 +80,8 @@ def audio_rms(path, track, time):
     raw = run('ffmpeg', '-v', 'error', '-ss', str(time), '-i', str(path), '-t', '0.5',
               '-map', f'0:a:{track}', '-ar', '8000', '-ac', '1', '-f', 'f32le', '-')
     samples = struct.unpack(f'{len(raw)//4}f', raw)
-    assert len(samples) >= 3900, (track, time, len(samples))
+    # A seek can trim one AAC packet at the start of the half-second window.
+    assert len(samples) >= 4000 - math.ceil(1024 * 8000 / 48000), (track, time, len(samples))
     return math.sqrt(sum(value * value for value in samples) / len(samples))
 
 
