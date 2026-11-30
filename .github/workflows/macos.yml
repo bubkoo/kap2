@@ -59,12 +59,12 @@ jobs:
           open -n "$app"
           xcrun swift - "$app" <<'SWIFT'
           import AppKit
-          let path = URL(filePath: CommandLine.arguments[1]).resolvingSymlinksInPath()
+          let path = URL(filePath: CommandLine.arguments[1]).resolvingSymlinksInPath().path
           let deadline = Date().addingTimeInterval(15)
           var launched: NSRunningApplication?
           while Date() < deadline {
               launched = NSRunningApplication.runningApplications(withBundleIdentifier: "com.bubkoo.kap2").first {
-                  $0.bundleURL?.resolvingSymlinksInPath() == path && $0.isFinishedLaunching
+                  $0.bundleURL?.resolvingSymlinksInPath().path == path && $0.isFinishedLaunching
               }
               if launched != nil { break }
               Thread.sleep(forTimeInterval: 0.25)
