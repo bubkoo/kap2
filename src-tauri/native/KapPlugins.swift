@@ -267,12 +267,12 @@ final class KapPlugins {
               fps: Int, duration: Double, muteAudio: Bool, loops: Bool,
               progress: @escaping KapPluginHost.Progress) async throws {
         var payload = try fields(for: service)
-        let audioTracks = try await AVURLAsset(url: input).loadTracks(withMediaType: .audio)
+        let inputHasAudio = try await Self.hasAudio(in: input)
         payload["inputPath"] = input.path
         payload["outputPath"] = output.path
         payload["ffmpeg"] = ExternalTool.executable("ffmpeg")?.path
         payload["exportOptions"] = ["width": size.width, "height": size.height, "format": format.rawValue,
-                                     "fps": fps, "duration": duration, "isMuted": muteAudio || audioTracks.isEmpty,
+                                     "fps": fps, "duration": duration, "isMuted": muteAudio || !inputHasAudio,
                                      "loop": loops]
         try await host.call("edit", fields: payload, timeout: .seconds(1800), progress: progress)
         let outputValues = try? output.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -280,6 +280,11 @@ final class KapPlugins {
               (outputValues?.fileSize ?? 0) > 0 else {
             throw KapPluginError("\(service.title) did not produce an MP4 file.")
         }
+    }
+
+    private nonisolated static func hasAudio(in input: URL) async throws -> Bool {
+        let tracks = try await AVURLAsset(url: input).loadTracks(withMediaType: .audio)
+        return !tracks.isEmpty
     }
 
     func share(_ service: KapPluginService, file: URL, format: VideoExport,
