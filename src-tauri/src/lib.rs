@@ -145,6 +145,7 @@ unsafe extern "C" {
     fn kap2_import_recordings(encoded: *const std::ffi::c_char);
     fn kap2_accept_plugin_link(url: *const std::ffi::c_char);
     fn kap2_initialize_recovery();
+    fn kap2_start_agent_control();
     fn kap2_show_recovery();
     fn kap2_can_quit() -> bool;
 }
@@ -318,6 +319,7 @@ pub fn run() {
                 kap2_set_appearance(kap2_appearance());
                 kap2_initialize_recorder_menu(show_preferences);
                 kap2_initialize_recovery();
+                kap2_start_agent_control();
             }
             Ok(())
         })

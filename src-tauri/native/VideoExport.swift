@@ -56,7 +56,7 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
 
     func write(source: URL, destination: URL, range: CMTimeRange, gifSettings: GIFSettings = GIFSettings(),
                crop: CGRect? = nil, muteAudio: Bool = false, size: ExportSize? = nil, fps: Int? = nil,
-               loops: Bool? = nil) async throws {
+               loops: Bool? = nil, replaceExisting: Bool = true) async throws {
         try Self.validateDestination(destination, for: source)
         let files = FileManager.default
         let staging = destination.deletingLastPathComponent()
@@ -102,7 +102,10 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
 
         try Task.checkCancellation()
         // Stage on the destination volume and atomically publish after encoding.
-        guard rename(output.path, destination.path) == 0 else {
+        let published = replaceExisting
+            ? rename(output.path, destination.path)
+            : renamex_np(output.path, destination.path, UInt32(RENAME_EXCL))
+        guard published == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
     }

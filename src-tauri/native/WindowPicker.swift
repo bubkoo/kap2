@@ -81,7 +81,7 @@ final class WindowPicker: NSWindowController, NSWindowDelegate, NSCollectionView
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
                 guard let self, !Task.isCancelled else { return }
-                candidates = content.windows.filter(Self.isRecordable)
+                candidates = content.windows.filter(WindowCaptureTarget.isRecordable)
                 message.stringValue = "No Windows Available"
                 message.isHidden = !candidates.isEmpty
                 grid.reloadData()
@@ -93,14 +93,6 @@ final class WindowPicker: NSWindowController, NSWindowDelegate, NSCollectionView
                 self?.message.stringValue = "Could Not Load Windows"
             }
         }
-    }
-
-    private static func isRecordable(_ window: SCWindow) -> Bool {
-        guard window.windowLayer == 0, window.frame.width >= 80, window.frame.height >= 60,
-              let application = window.owningApplication, application.processID != ProcessInfo.processInfo.processIdentifier,
-              let running = NSRunningApplication(processIdentifier: application.processID) else { return false }
-        return running.activationPolicy != .prohibited
-            && (running.activationPolicy == .regular || !(window.title ?? "").isEmpty)
     }
 
     func windowWillClose(_ notification: Notification) {

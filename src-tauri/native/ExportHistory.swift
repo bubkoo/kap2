@@ -27,11 +27,13 @@ final class ExportHistory {
         let date: Date
         var status = Status.exporting
         var detail: String?
+        var automation: ControlExportOptions?
+        var errorCode: String?
     }
 
     private struct Actions {
         let cancel: () -> Void
-        let retry: () -> Void
+        let retry: (() -> Void)?
     }
 
     private let file: URL
@@ -56,18 +58,20 @@ final class ExportHistory {
         }
     }
 
-    func begin(_ id: UUID, source: URL, output: URL, format: VideoExport, cancel: @escaping () -> Void,
-               retry: @escaping () -> Void) {
-        entries.insert(Entry(id: id, source: source, output: output, format: format, date: .now), at: 0)
+    func begin(_ id: UUID, source: URL, output: URL, format: VideoExport,
+               automation: ControlExportOptions? = nil, cancel: @escaping () -> Void, retry: (() -> Void)? = nil) {
+        entries.insert(Entry(id: id, source: source, output: output, format: format, date: .now,
+                             automation: automation), at: 0)
         actions[id] = Actions(cancel: cancel, retry: retry)
         persist()
     }
 
-    func finish(_ id: UUID, status: Status, detail: String? = nil) {
+    func finish(_ id: UUID, status: Status, detail: String? = nil, errorCode: String? = nil) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[index].status = status
         entries[index].detail = detail
-        if status == .completed { actions[id] = nil }
+        entries[index].errorCode = errorCode
+        if status == .completed || actions[id]?.retry == nil { actions[id] = nil }
         persist()
     }
 
@@ -77,9 +81,9 @@ final class ExportHistory {
         NotificationCenter.default.post(name: Self.changed, object: self)
     }
 
-    func canRetry(_ id: UUID) -> Bool { actions[id] != nil }
+    func canRetry(_ id: UUID) -> Bool { actions[id]?.retry != nil }
     func cancel(_ id: UUID) { actions[id]?.cancel() }
-    func retry(_ id: UUID) { actions[id]?.retry() }
+    func retry(_ id: UUID) { actions[id]?.retry?() }
 
     private func persist() {
         defer { NotificationCenter.default.post(name: Self.changed, object: self) }

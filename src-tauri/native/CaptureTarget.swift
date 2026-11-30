@@ -1,3 +1,4 @@
+import AppKit
 import ColorSync
 import CoreGraphics
 import Foundation
@@ -24,10 +25,19 @@ struct DisplayCaptureTarget: Codable, Equatable {
     }
 }
 
-struct WindowCaptureTarget {
+struct WindowCaptureTarget: Hashable {
     let id: CGWindowID
     let owner: pid_t
     let title: String?
+
+    @MainActor
+    static func isRecordable(_ window: SCWindow) -> Bool {
+        guard window.windowLayer == 0, window.frame.width >= 80, window.frame.height >= 60,
+              let application = window.owningApplication, application.processID != ProcessInfo.processInfo.processIdentifier,
+              let running = NSRunningApplication(processIdentifier: application.processID) else { return false }
+        return running.activationPolicy != .prohibited
+            && (running.activationPolicy == .regular || !(window.title ?? "").isEmpty)
+    }
 
     func matches(_ window: SCWindow, requireSameTitle: Bool) -> Bool {
         window.windowID == id && window.owningApplication?.processID == owner

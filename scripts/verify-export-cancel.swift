@@ -35,5 +35,17 @@ struct VerifyExportCancel {
         precondition(result == previous)
         precondition(remaining.allSatisfy { !$0.hasPrefix(".Kap2-export-") })
         print("PASS export cancellation preserved the destination and removed staging files")
+
+        let exclusive = directory.appending(path: "existing.mp4")
+        try previous.write(to: exclusive)
+        do {
+            let firstSecond = CMTimeRange(start: .zero, duration: min(duration, CMTime(value: 1, timescale: 1)))
+            try await VideoExport.mp4.write(source: source, destination: exclusive, range: firstSecond,
+                                            replaceExisting: false)
+            fatalError("An exclusive export replaced an existing file")
+        } catch let error as POSIXError where error.code == .EEXIST {}
+        let retained = try Data(contentsOf: exclusive)
+        precondition(retained == previous)
+        print("PASS exclusive export preserved the existing destination")
     }
 }

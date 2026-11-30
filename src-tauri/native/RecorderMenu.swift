@@ -42,7 +42,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     }
     var showPreferences: (() -> Void)?
     private enum Action: Int {
-        case prepare, camera, device, pause, stop, discard, preferences, systemAudio, microphoneOff, microphoneDevice, openVideo,
+        case prepare, camera, device, pause, stop, discard, preferences, agentAccess, systemAudio, microphoneOff, microphoneDevice, openVideo,
              history, recovery, folder, plugins, toggleRecordPlugin, about, exportHistory, feedback, quit
     }
 
@@ -231,6 +231,9 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         if !applicationMenu {
             menu.addItem(item("Preferences…", .preferences, key: ","))
         }
+        let agent = item("Allow Local Agent Access", .agentAccess)
+        agent.state = AgentControl.isEnabled ? .on : .off
+        menu.addItem(agent)
         let plugins = KapPlugins.shared
         let services = plugins.services(.record)
         if services.isEmpty {
@@ -313,6 +316,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             case .preferences:
                 recorder.dismissPicker()
                 self?.showPreferences?()
+            case .agentAccess: AgentControl.isEnabled.toggle()
             case .openVideo:
                 recorder.dismissPicker()
                 recorder.chooseVideo()

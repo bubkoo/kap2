@@ -34,6 +34,11 @@ struct RecoveryFileStamp: Codable, Equatable, Sendable {
     }
 }
 
+struct AutomationRecording: Codable, Equatable, Sendable {
+    let targetID: UUID
+    let durationSeconds: Int
+}
+
 struct RecoveryRecording: Codable, Identifiable, Sendable {
     enum Phase: String, Codable { case starting, recording, pausing, paused, resuming, stopping, saving, interrupted, failed, saved }
     struct Part: Codable, Sendable {
@@ -70,6 +75,9 @@ struct RecoveryRecording: Codable, Identifiable, Sendable {
     var addedToHistory: Bool?
     var pluginStates: [String: Data]?
     var captureFrameRate: Int?
+    var automation: AutomationRecording?
+    var automationFailureCode: String?
+    var assetID: UUID?
 
     var completedCount: Int { parts.filter(\.finished).count }
     var unfinishedCount: Int { parts.count - completedCount }
@@ -157,9 +165,12 @@ final class RecordingRecovery {
     }
 
     @discardableResult
-    func create(id: UUID = UUID(), destination: URL, capturing: Bool = false) throws -> RecoveryRecording {
+    func create(id: UUID = UUID(), destination: URL, capturing: Bool = false,
+                automation: AutomationRecording? = nil) throws -> RecoveryRecording {
         guard activeCaptureID == nil, !isSaving else { throw RecoveryError.busy }
-        let record = RecoveryRecording(id: id, createdAt: .now, destination: destination)
+        guard records[id] == nil else { throw RecoveryError.unavailable }
+        var record = RecoveryRecording(id: id, createdAt: .now, destination: destination)
+        record.automation = automation
         try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let lease = try RecoveryLease(folder: folder(id))
@@ -235,16 +246,25 @@ final class RecordingRecovery {
         try update(id) { $0.captureFrameRate = frameRate }
     }
 
-    func report(_ id: UUID, _ message: String) {
-        do { try setPhase(id, .failed, issue: message) }
+    func report(_ id: UUID, _ message: String, automationCode: String? = nil) {
+        do {
+            try update(id) {
+                $0.phase = .failed
+                $0.issue = message
+                $0.automationFailureCode = automationCode
+            }
+        }
         catch { loadIssues.append("Could not update the recovery log. \(error.localizedDescription)"); notify() }
     }
 
-    func acknowledgeHistory(_ id: UUID) throws {
+    func acknowledgeHistory(_ id: UUID, assetID: UUID? = nil) throws {
         guard records[id]?.output != nil, records[id]?.addedToHistory != true else { return }
         let lease = try RecoveryLease(folder: folder(id))
         defer { lease.release() }
-        try update(id) { $0.addedToHistory = true }
+        try update(id) {
+            $0.assetID = assetID
+            $0.addedToHistory = true
+        }
     }
 
     @discardableResult

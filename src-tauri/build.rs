@@ -1,4 +1,4 @@
-use std::{env, path::PathBuf, process::Command};
+use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     let sources = [
@@ -20,6 +20,11 @@ fn main() {
         "native/RecordingShortcut.swift",
         "native/PermissionHelpPanel.swift",
         "native/Recorder.swift",
+        "native/RecordingService.swift",
+        "native/AgentControl.swift",
+        "native/AgentExports.swift",
+        "control/ControlProtocol.swift",
+        "control/ControlSocket.swift",
         "native/RecorderMenu.swift",
         "native/RecordingJoin.swift",
         "native/Editor.swift",
@@ -44,6 +49,7 @@ fn main() {
         Ok("x86_64") => "x86_64",
         _ => panic!("unsupported macOS build architecture"),
     };
+    let swift_target = format!("{architecture}-apple-macosx15.0");
     let status = Command::new("xcrun")
         .args([
             "swiftc",
@@ -53,13 +59,56 @@ fn main() {
             "-emit-library",
             "-static",
         ])
-        .args(["-target", &format!("{architecture}-apple-macosx15.0")])
+        .args(["-target", &swift_target])
         .args(["-module-name", "Kap2Capture", "-O", "-o"])
         .arg(archive)
         .args(sources)
         .status()
         .expect("run Swift compiler");
     assert!(status.success(), "could not compile Kap2 native capture");
+
+    let cli_sources = [
+        "control/ControlProtocol.swift",
+        "control/ControlSocket.swift",
+        "control/Kap2CLI.swift",
+        "control/Kap2MCP.swift",
+        "control/Package.swift",
+        "control/Package.resolved",
+    ];
+    for source in cli_sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
+    let rust_target = env::var("TARGET").expect("Cargo target triple");
+    let cli = format!("binaries/kap2ctl-{rust_target}");
+    fs::create_dir_all("binaries").expect("create the Kap2 sidecar directory");
+    let cli_build = out.join("kap2ctl-build");
+    let mut swift_build = Command::new("xcrun");
+    swift_build
+        .args([
+            "swift",
+            "build",
+            "--package-path",
+            "control",
+            "--scratch-path",
+        ])
+        .arg(cli_build)
+        .args([
+            "--triple",
+            &swift_target,
+            "-c",
+            "release",
+            "--force-resolved-versions",
+        ]);
+    let status = swift_build.status().expect("build kap2ctl");
+    assert!(status.success(), "could not build kap2ctl");
+    let cli_bin = swift_build
+        .arg("--show-bin-path")
+        .output()
+        .expect("locate kap2ctl");
+    assert!(cli_bin.status.success(), "could not locate kap2ctl");
+    let cli_bin = String::from_utf8(cli_bin.stdout).expect("kap2ctl build path");
+    fs::copy(PathBuf::from(cli_bin.trim()).join("kap2ctl"), cli)
+        .expect("stage kap2ctl for bundling");
 
     let output = Command::new("xcrun")
         .args(["--sdk", "macosx", "--show-sdk-path"])

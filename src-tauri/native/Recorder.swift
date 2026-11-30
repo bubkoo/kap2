@@ -3,8 +3,6 @@ import AVFoundation
 import ScreenCaptureKit
 import OSLog
 
-private let captureLog = Logger(subsystem: "com.bubkoo.kap2", category: "recording")
-
 @_cdecl("kap2_set_quit_callback")
 @MainActor
 func kap2SetQuitCallback(_ callback: @escaping @convention(c) () -> Void) {
@@ -31,12 +29,6 @@ func kap2SetAudioPreferences(_ sources: Int32) {
 @MainActor
 func kap2SetAudioPreferencesCallback(_ callback: @escaping @convention(c) (Int32) -> Void) {
     audioPreferencesChanged = callback
-}
-
-private struct AudioSources: OptionSet {
-    let rawValue: Int32
-    static let system = Self(rawValue: 1)
-    static let microphone = Self(rawValue: 2)
 }
 
 @_cdecl("kap2_choose_video")
@@ -94,7 +86,13 @@ final class Recorder {
         return editor
     }()
     private lazy var history = LibraryWindow { [weak self] url in self?.editor.showRecording(url) }
-    private let recovery = RecordingRecovery()
+    let recordings = RecordingService()
+    private var recovery: RecordingRecovery { recordings.recovery }
+    private var recordingOverlay: RecordingSelectionOverlay?
+    var canStartAutomation: Bool {
+        recordings.active == nil && !recovery.isSaving && picker == nil && mediaPicker == nil &&
+            preparation == nil && !quitWhenSaved
+    }
     private lazy var recoveryWindow = RecoveryWindow(recovery: recovery,
         onOpen: { [weak self] url in self?.editor.showRecording(url) },
         onStop: { [weak self] in self?.stop() },
@@ -105,20 +103,16 @@ final class Recorder {
     private var confirmingDiscard = false
     private var picker: RegionPicker?
     private var mediaPicker: MediaSourcePicker?
-    private var session: Session?
-    private var pluginCleanup: Task<Void, Never>?
     private let recent = RecentCaptureTarget()
     private var preparation: Task<Void, Never>?
     private var committingSelection = false
     private var quitWhenSaved = false
 
-    private var recordingsDirectory: URL {
-        URL.moviesDirectory.appending(path: "Kap2", directoryHint: .isDirectory)
-    }
+    private var recordingsDirectory: URL { recordings.recordingsDirectory }
 
     func toggleMenuRecording(option: Bool = false, shortcut: Bool = false) {
         captureLog.info("action=menu-toggle")
-        switch session?.phase {
+        switch recordings.active?.phase {
         case .paused where !shortcut, .recording where option:
             togglePause()
         case nil where !recovery.isSaving:
@@ -131,7 +125,7 @@ final class Recorder {
     func chooseRegion() {
         if let picker { picker.focus(); return }
         if let mediaPicker { mediaPicker.present(); return }
-        guard session == nil, !recovery.isSaving, preparation == nil, !quitWhenSaved else { return }
+        guard recordings.active == nil, !recovery.isSaving, preparation == nil, !quitWhenSaved else { return }
         preparation = Task {
             defer { preparation = nil; publishState() }
             await preparePicker()
@@ -141,7 +135,7 @@ final class Recorder {
 
     func chooseMedia(_ mode: MediaCaptureMode) {
         if let mediaPicker, mediaPicker.mode == mode { mediaPicker.present(); return }
-        guard session == nil, !recovery.isSaving, preparation == nil, !quitWhenSaved else { return }
+        guard recordings.active == nil, !recovery.isSaving, preparation == nil, !quitWhenSaved else { return }
         picker?.finish(nil)
         mediaPicker?.close()
         let chooser = MediaSourcePicker(mode: mode) { [weak self] target in
@@ -244,22 +238,14 @@ final class Recorder {
     }
 
     private func start(_ source: RecordingSource, overlay: RecordingSelectionOverlay? = nil) {
-        let id = UUID()
-        let date = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
-            .replacingOccurrences(of: ":", with: "-")
-        let name = "Kap2-\(date)-\(id.uuidString.prefix(8)).mp4"
-        let directory = recordingsDirectory
-        do { try recovery.create(id: id, destination: directory.appending(path: name), capturing: true) }
-        catch {
+        do {
+            try recordings.start(source)
+            recordingOverlay = overlay
+        } catch {
             overlay?.close()
             showAlert("Could not protect recording", detail: error.localizedDescription)
             publishState()
-            return
         }
-        let session = Session(id: id, source: source)
-        session.overlay = overlay
-        self.session = session
-        startSegment(session)
     }
 
     func afterMenuTracking(_ action: @escaping @MainActor @Sendable () -> Void) {
@@ -269,205 +255,10 @@ final class Recorder {
         }
     }
 
-    private func startSegment(_ session: Session) {
-        let segment = CaptureSegment()
-        session.segment = segment
-        publishState()
-        watchTransition(session, segment: segment)
-        session.startTask = Task {
-            do {
-                try await startCapture(session, segment: segment)
-            } catch {
-                guard self.session === session, session.segment === segment else { return }
-                fail(session, error)
-            }
-        }
-    }
-
-    private func startCapture(_ session: Session, segment: CaptureSegment) async throws {
-        switch session.source {
-        case let .screen(target, audio):
-            try await startScreenCapture(session, segment: segment, target: target, audio: audio)
-        case let .media(target):
-            try startMediaCapture(session, segment: segment, target: target)
-        }
-    }
-
-    private func startScreenCapture(_ session: Session, segment: CaptureSegment,
-                                    target: CaptureTarget, audio: AudioSources) async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard self.session === session, session.segment === segment else { return }
-        guard session.phase == .starting || session.phase == .resuming else { return }
-        guard let source = target.resolve(in: content) else {
-            switch target {
-            case .display: throw CaptureError.displayUnavailable
-            case .window: throw CaptureError.windowUnavailable
-            }
-        }
-        let filter: SCContentFilter
-        let config = SCStreamConfiguration()
-        var rect: CGRect?
-        let display: SCDisplay?
-        switch source {
-        case let .display(selected, selection):
-            let ownApps = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-            filter = SCContentFilter(display: selected, excludingApplications: ownApps, exceptingWindows: [])
-            display = selected
-            rect = selection
-        case let .window(window):
-            filter = SCContentFilter(desktopIndependentWindow: window)
-            config.ignoreShadowsSingleWindow = true
-            display = nil
-            rect = nil
-        }
-        let bounds = CGRect(origin: .zero, size: display?.frame.size ?? filter.contentRect.size)
-        if session.phase == .starting {
-            let settings = AppOptions.shared
-            let selection = rect ?? bounds
-            let apertureArea = ["x": selection.minX, "y": bounds.height - selection.maxY,
-                                "width": selection.width, "height": selection.height]
-            session.pluginOptions = ["fps": Double(settings.captureFPS), "cropArea": apertureArea, "showCursor": settings.showCursor,
-                                     "highlightClicks": settings.highlightClicks, "screenId": display?.displayID ?? CGMainDisplayID()]
-            if audio.contains(.microphone) {
-                session.pluginOptions["audioDeviceId"] = settings.currentMicrophoneID()
-            }
-            let services = KapPlugins.shared.enabledServices
-            if !services.isEmpty {
-                await pluginCleanup?.value
-                guard self.session === session, session.phase == .starting else { return }
-            }
-            for service in services {
-                try recovery.setPluginState(session.id, service: service.id, data: Data("{}".utf8))
-                session.plugins.append(service)
-                do {
-                    let result = try await KapPlugins.shared.record(service, hook: "willStartRecording",
-                        session: session.id, options: session.pluginOptions)
-                    guard self.session === session, session.phase == .starting else { return }
-                    session.pluginOptions = result["apertureOptions"] as? [String: Any] ?? session.pluginOptions
-                    try persistPluginState(result, service: service, session: session.id)
-                    try applyPluginName(result, session: session.id)
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    captureLog.error("Recording plugin \(service.title, privacy: .public) failed to prepare.")
-                }
-            }
-        }
-        let options = session.pluginOptions
-        if display != nil, let area = options["cropArea"] as? [String: Double],
-           let x = area["x"], let y = area["y"], let width = area["width"], let height = area["height"],
-           [x, y, width, height].allSatisfy(\.isFinite) {
-            let candidate = CGRect(x: x, y: bounds.height - (y + height), width: width, height: height)
-            if candidate != bounds, (rect ?? bounds).contains(candidate), AreaGeometry.isRecordable(candidate) { rect = candidate }
-        }
-        if let rect { config.sourceRect = rect }
-        let size = rect?.size ?? filter.contentRect.size
-        let scale = CGFloat(filter.pointPixelScale)
-        let pixelSize = session.pixelSize ?? (
-            max(2, Int((size.width * scale).rounded(.down)) / 2 * 2),
-            max(2, Int((size.height * scale).rounded(.down)) / 2 * 2)
-        )
-        session.pixelSize = pixelSize
-        (config.width, config.height) = pixelSize
-        let requestedFPS = min(60, max(1, options["fps"] as? Double ?? 30))
-        config.minimumFrameInterval = CMTime(seconds: 1 / requestedFPS, preferredTimescale: 60_000)
-        config.showsCursor = options["showCursor"] as? Bool ?? true
-        config.showMouseClicks = options["highlightClicks"] as? Bool == true
-        config.pixelFormat = config.showMouseClicks ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        config.queueDepth = max(5, config.queueDepth)
-        config.capturesAudio = audio.contains(.system)
-        config.captureMicrophone = audio.contains(.microphone)
-        if config.captureMicrophone, let id = options["audioDeviceId"] as? String,
-           MediaInputs.microphones.contains(where: { $0.uniqueID == id }) {
-            config.microphoneCaptureDeviceID = id
-        }
-        config.excludesCurrentProcessAudio = true
-
-        if session.phase == .starting {
-            session.frameRate = VideoTimecode.nominalRate(requestedFPS)
-            try recovery.setCaptureFrameRate(session.frameRate, for: session.id)
-        }
-        let url = try recovery.beginPart(session.id, fragmented: true)
-        let sessionID = session.id
-        let segmentID = segment.id
-        let writer = try ScreenRecordingWriter(url: url, width: config.width, height: config.height,
-            frameDuration: config.minimumFrameInterval, prefersHEVC: options["videoCodec"] as? String == "hevc",
-            systemAudio: config.capturesAudio, microphone: config.captureMicrophone) { [weak self] event in
-            guard let self else { return }
-            switch event {
-            case .started: outputStarted(sessionID, segmentID)
-            case let .finished(error):
-                if let error { captureFailed(sessionID, segmentID, error) }
-                else { outputFinished(sessionID, segmentID) }
-            }
-        }
-        let delegate = CaptureDelegate(sessionID: sessionID, segmentID: segmentID)
-        let stream = SCStream(filter: filter, configuration: config, delegate: delegate)
-        try writer.attach(to: stream)
-        try await writer.prepare()
-        guard self.session === session, session.segment === segment, !session.isClosing else {
-            writer.cancelBeforeCapture()
-            return
-        }
-
-        if let rect { session.overlay?.update(area: rect) }
-        segment.stream = stream
-        segment.delegate = delegate
-        segment.writer = writer
-        segment.url = url
-        segment.completion.outputPending = true
-        do {
-            try await stream.startCapture()
-        } catch {
-            guard self.session === session, session.segment === segment else { return }
-            segment.startReturned = true
-            completeStoppedStream(session, segment: segment)
-            throw error
-        }
-        guard self.session === session, session.segment === segment else { return }
-        segment.startReturned = true
-        if session.isClosing { requestStop(session, segment: segment) }
-    }
-
-    private func startMediaCapture(_ session: Session, segment: CaptureSegment, target: MediaCaptureTarget) throws {
-        guard self.session === session, session.segment === segment,
-              session.phase == .starting || session.phase == .resuming else { return }
-        let url = try recovery.beginPart(session.id, format: .mov)
-        let sessionID = session.id
-        let segmentID = segment.id
-        let capture = MediaCapture { [weak self] event in
-            guard let self else { return }
-            switch event {
-            case let .started(frameRate): outputStarted(sessionID, segmentID, frameRate: frameRate)
-            case let .finished(usable, error):
-                guard let (_, segment) = current(sessionID, segmentID) else { return }
-                segment.completion.streamStopped = true
-                if usable { outputFinished(sessionID, segmentID, error: error) }
-                else { captureFailed(sessionID, segmentID, error ?? MediaCaptureError.noVideo) }
-            }
-        }
-        segment.media = capture
-        segment.url = url
-        segment.completion.outputPending = true
-        capture.start(target, to: url)
-    }
-
-    func togglePause() {
-        guard let session else { return }
-        switch session.phase {
-        case .recording:
-            guard let segment = session.segment, transition(session, to: .pausing) else { return }
-            // Close the current file before pausing so its frames survive an interruption.
-            watchTransition(session, segment: segment)
-            requestStop(session, segment: segment)
-        case .paused:
-            if transition(session, to: .resuming) { startSegment(session) }
-        default:
-            break
-        }
-    }
+    func togglePause() { recordings.togglePause() }
 
     func stop() {
-        guard let session else {
+        guard let session = recordings.active else {
             if recovery.isSaving { showRecovery() }
             else if let picker { picker.finish(nil) }
             else if let mediaPicker { mediaPicker.close() }
@@ -478,11 +269,11 @@ final class Recorder {
             showRecovery()
             return
         }
-        beginStopping(session)
+        recordings.stop(session.id)
     }
 
     func discardRecording() {
-        guard let session, session.phase == .recording || session.phase == .paused,
+        guard let session = recordings.active, session.phase == .recording || session.phase == .paused,
               !confirmingDiscard else { return }
         confirmingDiscard = true
         defer { confirmingDiscard = false }
@@ -496,358 +287,50 @@ final class Recorder {
         discard.hasDestructiveAction = true
         discard.keyEquivalent = ""
         NSApp.activate()
-        guard alert.runModal() == .alertSecondButtonReturn, self.session === session,
-              session.phase == .recording || session.phase == .paused else { return }
-        session.discardRequested = true
-        beginStopping(session)
-    }
-
-    private func beginStopping(_ session: Session) {
-        guard transition(session, to: .stopping) else { return }
-        guard let segment = session.segment else { saveRecording(session); return }
-        watchTransition(session, segment: segment)
-        requestStop(session, segment: segment)
-    }
-
-    private func requestStop(_ session: Session, segment: CaptureSegment) {
-        guard session.isClosing else { return }
-        if let media = segment.media, !segment.completion.streamStopped {
-            guard !segment.stopIssued else { return }
-            segment.stopIssued = true
-            media.stop()
-            return
-        }
-        if segment.stream == nil { segment.completion.streamStopped = true }
-        if segment.completion.streamStopped {
-            finishSegment(session, segment: segment)
-            return
-        }
-        guard let stream = segment.stream, !segment.stopIssued, segment.startReturned || segment.outputStarted else { return }
-        segment.stopIssued = true
-        if let clock = stream.synchronizationClock {
-            let time = CMClockGetTime(clock)
-            if time.isNumeric { segment.endTime = time }
-        }
-        captureLog.info("capture-stop-request phase=\(session.phase.rawValue, privacy: .public)")
-        Task {
-            do {
-                try await stream.stopCapture()
-                guard self.session === session, session.segment === segment else { return }
-                completeStoppedStream(session, segment: segment)
-            } catch {
-                guard self.session === session, session.segment === segment,
-                      !segment.completion.streamStopped else { return }
-                let failure = error as NSError
-                if failure.domain == SCStreamErrorDomain,
-                   failure.code == SCStreamError.Code.attemptToStopStreamState.rawValue {
-                    // A system stop may already be underway. Wait for its terminal delegate.
-                    return
-                }
-                segment.stopIssued = false
-                fail(session, error)
-            }
-        }
-    }
-
-    private func completeStoppedStream(_ session: Session, segment: CaptureSegment) {
-        guard !segment.completion.streamStopped else { return }
-        segment.completion.streamStopped = true
-        segment.writer?.finish(at: segment.endTime)
-        finishSegment(session, segment: segment)
-    }
-
-    private func watchTransition(_ session: Session, segment: CaptureSegment?) {
-        session.watchdog?.cancel()
-        session.watchdog = Task { [weak self, weak session, weak segment] in
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            guard let self, let session,
-                  self.session === session, session.segment === segment,
-                  session.phase != .recording, session.phase != .paused else { return }
-            session.delayed = true
-            let action = switch session.phase {
-            case .starting, .resuming: "Starting"
-            case .pausing: "Pausing"
-            default: "Stopping"
-            }
-            let previous = self.recovery.records[session.id]?.issue.map { $0 + "\n" } ?? ""
-            let message = previous + "\(action) is taking longer than expected. Completed segments are protected."
-            do { try self.recovery.setPhase(session.id, session.phase, issue: message) }
-            catch { self.recovery.report(session.id, message + " " + error.localizedDescription) }
-            self.publishState()
-            self.showRecovery()
-        }
-    }
-
-    private func current(_ sessionID: UUID, _ segmentID: UUID) -> (Session, CaptureSegment)? {
-        guard let session, session.id == sessionID, let segment = session.segment,
-              segment.id == segmentID else { return nil }
-        return (session, segment)
-    }
-
-    func outputStarted(_ sessionID: UUID, _ segmentID: UUID, frameRate: Int? = nil) {
-        guard let (session, segment) = current(sessionID, segmentID),
-              segment.completion.outputPending else { return }
-        if session.phase == .starting, let frameRate { session.frameRate = frameRate }
-        segment.outputStarted = true
-        if session.isClosing {
-            requestStop(session, segment: segment)
-        } else if session.phase == .starting || session.phase == .resuming {
-            if session.phase == .starting, case let .screen(target, _) = session.source {
-                recent.remember(target)
-                startPluginHooks(session)
-            }
-            session.watchdog?.cancel()
-            _ = transition(session, to: .recording)
-        }
-    }
-
-    func outputFinished(_ sessionID: UUID, _ segmentID: UUID, error: (any Error)? = nil) {
-        guard let (session, segment) = current(sessionID, segmentID),
-              segment.completion.outputPending, let url = segment.url else { return }
-        captureLog.info("output-finished phase=\(session.phase.rawValue, privacy: .public)")
-        segment.completion.outputPending = false
-        do { try recovery.finishPart(session.id, url: url) }
-        catch { fail(session, error); return }
-        if let error { fail(session, error) }
-        else if session.isClosing { finishSegment(session, segment: segment) }
-        else { beginStopping(session) }
-    }
-
-    func streamStopped(_ sessionID: UUID, _ segmentID: UUID, _ error: any Error) {
-        guard let (session, segment) = current(sessionID, segmentID) else { return }
-        guard !segment.completion.streamStopped else { return }
-        let failure = error as NSError
-        captureLog.info("stream-ended phase=\(session.phase.rawValue, privacy: .public) code=\(failure.code)")
-        completeStoppedStream(session, segment: segment)
-        if failure.domain == SCStreamErrorDomain,
-           [SCStreamError.Code.userStopped.rawValue, SCStreamError.Code.systemStoppedStream.rawValue].contains(failure.code) {
-            if !session.isClosing { beginStopping(session) }
-        } else { fail(session, error) }
-    }
-
-    func captureFailed(_ sessionID: UUID, _ segmentID: UUID, _ error: any Error) {
-        guard let (session, segment) = current(sessionID, segmentID), segment.completion.outputPending else { return }
-        segment.completion.outputPending = false
-        fail(session, error)
-    }
-
-    private func finishSegment(_ session: Session, segment: CaptureSegment) {
-        guard self.session === session, session.segment === segment, session.isClosing,
-              segment.completion.claim() else { return }
-        session.watchdog?.cancel()
-        session.segment = nil
-        session.delayed = false
-        switch session.phase {
-        case .pausing:
-            _ = transition(session, to: .paused)
-        case .stopping:
-            saveRecording(session)
-        case .failed:
-            release(session)
-        default:
-            break
-        }
-    }
-
-    private func saveRecording(_ session: Session) {
-        session.startTask?.cancel()
-        guard let hooks = stopPluginHooks(session, applyName: !session.discardRequested) else {
-            publishRecording(session)
-            return
-        }
-        // A stop hook can still name the recording. Keep the capture lease until
-        // its result has been written to the recovery journal.
-        watchTransition(session, segment: nil)
-        Task {
-            await hooks.value
-            guard self.session === session else { return }
-            publishRecording(session)
-        }
-    }
-
-    private func publishRecording(_ session: Session) {
-        if session.discardRequested {
-            do { try recovery.discardCapture(session.id) }
-            catch {
-                quitWhenSaved = false
-                recovery.report(session.id, "Could not discard the recording. " + error.localizedDescription)
-                showRecovery()
-            }
-            release(session, stopPlugins: false)
-            if quitWhenSaved {
-                quitWhenSaved = false
-                quit()
-            }
-            return
-        }
-        release(session, stopPlugins: false)
-        do { try recovery.save(session.id) }
-        catch {
-            quitWhenSaved = false
-            recovery.report(session.id, "Save failed. Original segments are kept. " + error.localizedDescription)
-            showRecovery()
-        }
-    }
-
-    private func fail(_ session: Session, _ error: any Error) {
-        guard self.session === session else { return }
-        if session.phase != .failed {
-            session.phase = .failed
-            session.hideOverlay()
-            quitWhenSaved = false
-            discardHistoryOnQuit = false
-            recovery.report(session.id, "Recording needs attention. All segment files are kept. " + error.localizedDescription)
-            showRecovery()
-            if let segment = session.segment {
-                watchTransition(session, segment: segment)
-                requestStop(session, segment: segment)
-            } else {
-                release(session)
-            }
-        } else if let segment = session.segment {
-            finishSegment(session, segment: segment)
-        }
-        publishState()
-    }
-
-    private func release(_ session: Session, stopPlugins: Bool = true) {
-        session.hideOverlay()
-        session.watchdog?.cancel()
-        if session.segment == nil { session.startTask?.cancel() }
-        if stopPlugins { stopPluginHooks(session) }
-        self.session = nil
-        recovery.endCapture(session.id)
-        publishState()
-    }
-
-    private func pluginDestination(_ name: String, id: UUID) -> URL? {
-        let forbidden = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:"))
-        let clean = name.components(separatedBy: forbidden).joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return nil }
-        return recordingsDirectory.appending(path: "\(String(clean.prefix(80)))-\(id.uuidString.prefix(8)).mp4")
-    }
-
-    private func applyPluginName(_ result: [String: Any], session: UUID) throws {
-        guard let name = result["name"] as? String, let destination = pluginDestination(name, id: session) else { return }
-        try recovery.setCaptureDestination(destination, for: session)
-    }
-
-    private func persistPluginState(_ result: [String: Any], service: KapPluginService, session: UUID) throws {
-        let state = result["persistedState"] as? [String: Any] ?? [:]
-        try recovery.setPluginState(session, service: service.id, data: JSONSerialization.data(withJSONObject: state))
-    }
-
-    private func startPluginHooks(_ session: Session) {
-        guard !session.plugins.isEmpty else { return }
-        session.pluginTask = Task {
-            for service in session.plugins {
-                do {
-                    let result = try await KapPlugins.shared.record(service, hook: "didStartRecording",
-                        session: session.id, options: session.pluginOptions)
-                    try persistPluginState(result, service: service, session: session.id)
-                } catch {
-                    captureLog.error("Recording plugin \(service.title, privacy: .public) failed at start.")
-                }
-            }
-        }
-    }
-
-    @discardableResult
-    private func stopPluginHooks(_ session: Session, applyName: Bool = false) -> Task<Void, Never>? {
-        guard !session.plugins.isEmpty else { return nil }
-        let hooks = Task {
-            await session.pluginTask?.value
-            for service in session.plugins.reversed() {
-                do {
-                    let result = try await KapPlugins.shared.record(service, hook: "didStopRecording",
-                        session: session.id, options: session.pluginOptions)
-                    if applyName { try applyPluginName(result, session: session.id) }
-                    try recovery.setPluginState(session.id, service: service.id, data: nil)
-                } catch {
-                    captureLog.error("Recording plugin \(service.title, privacy: .public) failed at stop.")
-                }
-            }
-            await KapPlugins.shared.forgetRecording(session.id)
-        }
-        pluginCleanup = hooks
-        return hooks
-    }
-
-    private func transition(_ session: Session, to phase: RecoveryRecording.Phase) -> Bool {
-        session.phase = phase
-        if phase == .stopping { session.hideOverlay() }
-        session.delayed = false
-        do {
-            try recovery.setPhase(session.id, phase)
-            publishState()
-            return true
-        } catch {
-            fail(session, error)
-            return false
-        }
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        recordings.discard(session.id)
     }
 
     func initializeRecovery() {
         guard !recoveryInitialized else { return }
         recoveryInitialized = true
-        recovery.onActivity = { [weak self] in self?.publishState() }
-        recovery.onAttention = { [weak self] in self?.showRecovery() }
-        recovery.onSettled = { [weak self] id, result in
-            guard let self else { return }
-            switch result {
-            case .success(let url):
-                addToHistory(url, recording: id)
-                if quitWhenSaved { quit() }
-                else { publishState(); editor.showRecording(url) }
-            case .failure:
-                quitWhenSaved = false
-                publishState()
-                showRecovery()
-            }
-        }
-        for record in recovery.pendingHistory {
-            if let output = record.output, (try? RecoveryFileStamp(output.url)) == output.stamp {
-                addToHistory(output.url, recording: record.id)
-            }
-        }
-        if !recovery.pendingPluginCleanup.isEmpty {
-            pluginCleanup = Task {
-                for record in recovery.pendingPluginCleanup {
-                    for (id, data) in record.pluginStates ?? [:] {
-                        guard let service = KapPlugins.shared.service(id, kind: .record) else { continue }
-                        do {
-                            let state = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-                            _ = try await KapPlugins.shared.record(service, hook: "cleanUp", session: record.id,
-                                                                  options: [:], persistedState: state)
-                            try recovery.setPluginState(record.id, service: id, data: nil)
-                        } catch {
-                            captureLog.error("Recording plugin \(service.title, privacy: .public) failed to recover.")
-                        }
-                    }
-                }
-            }
-        }
-        publishState()
-        if recovery.hasInterruptedRecordings || !recovery.loadIssues.isEmpty {
-            DispatchQueue.main.async { [weak self] in self?.showRecovery() }
-        }
+        recordings.onEvent = { [weak self] event in self?.recordingChanged(event) }
+        recordings.initializeRecovery()
     }
 
-    private func addToHistory(_ url: URL, recording id: UUID) {
-        let library = RecordingLibrary.shared
-        do {
-            try library.register(url, frameRate: recovery.records[id]?.captureFrameRate)
-            try library.flush()
-            try recovery.acknowledgeHistory(id)
-        } catch {
-            library.report(error)
+    private func recordingChanged(_ event: RecordingService.Event) {
+        switch event {
+        case .changed:
+            publishState()
+        case .startedTarget(let target):
+            recent.remember(target)
+        case .adjustSelection(let area):
+            recordingOverlay?.update(area: area)
+        case .hideSelection:
+            recordingOverlay?.close()
+            recordingOverlay = nil
+        case .attention:
+            showRecovery()
+        case .saved(let id, let url):
+            if quitWhenSaved { quit() }
+            else {
+                publishState()
+                if recovery.records[id]?.automation == nil { editor.showRecording(url) }
+            }
+        case .failed(let id, let capture):
+            quitWhenSaved = false
+            if capture { discardHistoryOnQuit = false }
+            publishState()
+            if recovery.records[id]?.automation == nil { showRecovery() }
+        case .discarded:
+            if quitWhenSaved { quitWhenSaved = false; quit() }
         }
     }
 
     private func publishState() {
         let status: RecorderStatus
         if recovery.isSaving { status = recovery.stalled.isEmpty ? .saving : .saveDelayed }
-        else if let session {
+        else if let session = recordings.active {
             status = switch session.phase {
             case .starting: session.delayed ? .startDelayed : .starting
             case .recording: .recording
@@ -914,9 +397,9 @@ final class Recorder {
         else if !committingSelection { cancelPreparation() }
     }
     var recordedTimecode: String {
-        let elapsed = (session?.elapsed ?? .zero).components
+        let elapsed = (recordings.active?.elapsed ?? .zero).components
         let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-        return VideoTimecode.format(seconds, frameRate: session?.frameRate ?? VideoTimecode.defaultFrameRate)
+        return VideoTimecode.format(seconds, frameRate: recordings.active?.frameRate ?? VideoTimecode.defaultFrameRate)
     }
 
     func openRecordings() {
@@ -945,14 +428,14 @@ final class Recorder {
             }
         }
         if forceRecoveryQuit { return true }
-        if session?.delayed == true || session?.phase == .failed || !recovery.stalled.isEmpty {
+        if recordings.active?.delayed == true || recordings.active?.phase == .failed || !recovery.stalled.isEmpty {
             return confirmRecoveryQuit()
         }
         if recovery.isSaving {
             quitWhenSaved = true
             return false
         }
-        if session != nil {
+        if recordings.active != nil {
             quitWhenSaved = true
             stop()
             return false
@@ -987,94 +470,5 @@ final class Recorder {
         alert.informativeText = detail
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
-    }
-}
-
-private enum RecordingSource {
-    case screen(CaptureTarget, AudioSources)
-    case media(MediaCaptureTarget)
-}
-
-@MainActor
-private final class Session {
-    let id: UUID
-    let source: RecordingSource
-    var frameRate = VideoTimecode.defaultFrameRate
-    var pixelSize: (Int, Int)?
-    var segment: CaptureSegment?
-    var overlay: RecordingSelectionOverlay?
-    var watchdog: Task<Void, Never>?
-    var startTask: Task<Void, Never>?
-    var pluginTask: Task<Void, Never>?
-    var plugins: [KapPluginService] = []
-    var pluginOptions: [String: Any] = [:]
-    var delayed = false
-    var discardRequested = false
-    private var beganRecording: ContinuousClock.Instant?
-    private var completedDuration = Duration.zero
-    var elapsed: Duration { completedDuration + (beganRecording.map { $0.duration(to: .now) } ?? .zero) }
-    var phase = RecoveryRecording.Phase.starting {
-        didSet {
-            if phase == .recording { beganRecording = .now }
-            else if let beganRecording {
-                completedDuration += beganRecording.duration(to: .now)
-                self.beganRecording = nil
-            }
-            captureLog.info("session=\(self.id.uuidString, privacy: .public) phase=\(self.phase.rawValue, privacy: .public)")
-        }
-    }
-
-    var isClosing: Bool { phase == .pausing || phase == .stopping || phase == .failed }
-
-    func hideOverlay() {
-        overlay?.close()
-        overlay = nil
-    }
-
-    init(id: UUID, source: RecordingSource) {
-        self.id = id
-        self.source = source
-    }
-}
-
-@MainActor
-private final class CaptureSegment {
-    let id = UUID()
-    var stream: SCStream?
-    var media: MediaCapture?
-    // Keep both objects alive until the stream and writer finish independently.
-    var writer: ScreenRecordingWriter?
-    var delegate: CaptureDelegate?
-    var url: URL?
-    var completion = CaptureCompletion()
-    var startReturned = false
-    var outputStarted = false
-    var stopIssued = false
-    var endTime: CMTime?
-}
-
-private final class CaptureDelegate: NSObject, SCStreamDelegate {
-    private let sessionID: UUID
-    private let segmentID: UUID
-
-    init(sessionID: UUID, segmentID: UUID) {
-        self.sessionID = sessionID
-        self.segmentID = segmentID
-    }
-
-    func stream(_ stream: SCStream, didStopWithError error: any Error) {
-        Task { @MainActor [sessionID, segmentID] in Recorder.shared.streamStopped(sessionID, segmentID, error) }
-    }
-}
-
-private enum CaptureError: LocalizedError {
-    case displayUnavailable
-    case windowUnavailable
-
-    var errorDescription: String? {
-        switch self {
-        case .windowUnavailable: "The selected window is closed, minimized or unavailable."
-        case .displayUnavailable: "The selected display is disconnected or unavailable."
-        }
     }
 }

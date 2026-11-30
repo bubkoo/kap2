@@ -20,6 +20,23 @@ Open **Preferences…** from the right-click menu or the toolbar’s **More Opti
 
 **General** includes appearance, the global recording shortcut and **Start Automatically**. The shortcut can be disabled or replaced.
 
+## Command-line and agent control
+
+Turn on **Allow Local Agent Access** in the Kap2 menu and grant Kap2 screen recording access in macOS. The bundled `kap2ctl` connects to Kap2 from the same macOS account and starts the app when needed.
+
+```sh
+kap2ctl=/Applications/Kap2.app/Contents/MacOS/kap2ctl
+"$kap2ctl" targets --json
+"$kap2ctl" record --target "$target_id" --duration 15s --json
+"$kap2ctl" export --asset "$asset_id" --format gif --start-ms 1000 --end-ms 4000 --json
+```
+
+Use the `target_id` from the window list and the `asset_id` from the saved recording. Window targets stay valid for two minutes while the window remains available. Agent recordings capture window video for 1 to 60 seconds and appear in Recording History. Exported MP4 and GIF files go to `~/Movies/Kap2/Exports` using unique names.
+
+Use `--no-wait` to return a recording or export ID immediately. Check its state with `recording` or `export-status`. Use `stop` to save an agent recording early and `cancel-export` to cancel an ongoing export. Use the same `--request-id` and arguments to retry a request and retrieve its existing task.
+
+For MCP, configure your host with the bundled `kap2ctl` executable as the command and `mcp` as its only argument. Its stdio tools list windows, start and stop recordings, query their results, and export and cancel MP4 or GIF jobs. Use the returned IDs to query long-running jobs.
+
 ## Edit and export
 
 Playback loops over the selected time range while the editor is in focus. Press Space to play or pause, hover the timeline to preview a frame, and use the two handles to trim time. The editor previews and exports the whole frame at the selected output size. Use the speaker control to mute preview and export audio.
