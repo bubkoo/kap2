@@ -14,6 +14,8 @@ Choose **Camera Only…** from the recording menu to record a camera. Select a c
 
 Choose **USB Device…** to record an iPhone or iPad screen. Connect and unlock the device with a USB data cable, then trust the Mac if prompted. Select the device and click **Record**. If the device disconnects during recording, completed segments are available in **Recording Recovery**.
 
+Choose **Discard Recording…** from the recording menu to end an active or paused recording and move its segments to the Trash after confirmation. Use `⌘D` while Kap2 is the active app.
+
 Open **Preferences…** from the right-click menu or the toolbar’s **More Options** button. Set cursor visibility, click highlights and the 30 or 60 FPS screen capture rate in **Recording**. Enable **System Audio** and **Microphone** independently, or choose a microphone from the menu or Preferences. The default input is used if the preferred device is disconnected. If microphone access is denied, open System Settings or choose **Continue Without Microphone**.
 
 **General** includes appearance, the global recording shortcut and **Start Automatically**. The shortcut can be disabled or replaced.
@@ -46,7 +48,7 @@ Kap2 implements the [Kap service interface](https://github.com/wulkano/kap/blob/
 
 Open **Recording Recovery** from Preferences or the menu bar. Kap2 also opens it on launch when an interrupted recording or failed save needs attention. Click **Recover** to join readable completed segments, **Retry Save** after a failure, or **Save As…** to choose another MP4 location. Successful recovery opens the editor and adds the result to history.
 
-Session journals and segments are stored in `~/Movies/Kap2/.recovery`. A segment becomes recoverable after its writer finishes. Unfinished, missing or damaged segments are excluded and reported. An unfinished tail can be unusable. Kap2 keeps it unchanged. Completed inputs are cleaned up only after the resulting video has been published and its completion recorded. Existing destination files are never overwritten.
+Session journals and segments are stored in `~/Movies/Kap2/.recovery`. During screen capture, the writer periodically commits playable fragments. After an interruption, **Recover** can use those fragments together with complete segments. The remaining tail can be lost. Kap2 keeps the original partial file and reports damaged or unavailable segments. It cleans up finished inputs after the resulting video has been published and its completion recorded. Existing destination files are preserved.
 
 Kap2 opens Recording Recovery when starting, pausing or stopping takes longer than 15 seconds. It keeps waiting for the capture and writer to finish. Saving shows a delay message after 30 seconds without progress. **Cancel Save** allows another attempt once the save task settles. **Quit and Recover Later** keeps completed segments for the next launch.
 
@@ -67,6 +69,10 @@ APPLE_SIGNING_IDENTITY=- npm run tauri build -- --bundles app --debug
 ```
 
 ## Validation
+
+The macOS workflow builds an Apple Silicon installer and runs the media and history regressions on macOS 15. To build and verify a local preview installer, run `npm ci` and `bash scripts/package-macos.sh preview`. The DMG is in `src-tauri/target/release/bundle/dmg`.
+
+For distribution, configure the Developer ID application certificate in GitHub Secrets as `APPLE_SIGNING_IDENTITY`, `APPLE_CERTIFICATE` (base64-encoded P12), and `APPLE_CERTIFICATE_PASSWORD`. Set `APPLE_API_KEY` to the App Store Connect key ID, `APPLE_API_ISSUER` to the issuer ID, and `APPLE_API_KEY_P8` to the private key contents. Push a version tag matching the app version to run signature and notarization checks and publish the DMG in the private repository. Verify a fresh install and an upgrade on an Apple Silicon Mac before sharing the installer.
 
 The regressions below require macOS and the Swift toolchain; media checks also require ffmpeg and ffprobe. Recovery tests kill a fixture process, restore completed segments, check exclusive publication and retry, and cover canceled/delayed saves, late completion, damaged/missing/unfinished segments and corrupt logs. They verify decoded video, duration, audio markers and timestamp order.
 

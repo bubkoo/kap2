@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Darwin
+import ScreenCaptureKit
 
 actor SaveGate {
     private var open = false
@@ -37,6 +38,22 @@ actor SaveGate {
             let record = try store.create(destination: root.appending(path: target))
             for index in 0..<count { _ = try add(store, record.id, index == 0 ? first : second, finished: true) }
             return (store, record.id)
+        }
+        if mode == "fragmented" {
+            let store = RecordingRecovery(directory: root.appending(path: mode))
+            let record = try store.create(destination: root.appending(path: "recovered-fragments.mp4"), capturing: true)
+            let part = try store.beginPart(record.id, fragmented: true)
+            try store.setPhase(record.id, .recording)
+            let writer = try ScreenRecordingWriter(url: part, width: 320, height: 180,
+                frameDuration: CMTime(value: 1, timescale: 30), prefersHEVC: false,
+                systemAudio: true, microphone: true) { _ in }
+            try await appendFixture(first, to: writer)
+            // Leave the writer open while the parent terminates this capture process.
+            withExtendedLifetime(writer) {
+                print("READY \(record.id)")
+                fflush(nil)
+                while true { sleep(1) }
+            }
         }
         if mode == "saving" {
             let store = RecordingRecovery(directory: root.appending(path: mode), writer: { urls, staging, _ in
@@ -76,6 +93,17 @@ actor SaveGate {
             while true { try await Task.sleep(for: .seconds(60)) }
         }
         guard mode == "verify" else { return }
+
+        let fragments = RecordingRecovery(directory: root.appending(path: "fragmented"))
+        let partial = fragments.pending.first!
+        check(partial.phase == .interrupted && partial.completedCount == 0 && partial.hasRecoveryCandidates)
+        let partialSource = partial.parts[0].readableURL(in: fragments.folder(partial.id))
+        let partialStamp = try RecoveryFileStamp(partialSource)
+        await (try fragments.save(partial.id)).value
+        check(fragments.records[partial.id]?.phase == .saved)
+        check(fragments.records[partial.id]?.issue?.contains("Recovered playable fragments") == true)
+        check(try RecoveryFileStamp(partialSource) == partialStamp)
+        check(try RecoveryFileStamp(partial.destination) != partialStamp)
 
         let crashed = RecordingRecovery(directory: root.appending(path: "seed"))
         let interrupted = crashed.pending.first!
@@ -226,5 +254,35 @@ actor SaveGate {
         reversed.streamStopped = true
         check(reversed.claim() && !reversed.claim())
         print("PASS capture and save interruption, publication reconciliation, retry, no overwrite, damaged/missing/active inputs, delayed cancellation, late completion, source changes, corrupt logs")
+    }
+
+    private static func appendFixture(_ url: URL, to writer: ScreenRecordingWriter) async throws {
+        let asset = AVURLAsset(url: url)
+        let video = try await asset.loadTracks(withMediaType: .video).first!
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        precondition(audio.count == 2)
+        let reader = try AVAssetReader(asset: asset)
+        let videoOutput = AVAssetReaderTrackOutput(track: video, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        ])
+        let outputs = [videoOutput] + audio.map {
+            AVAssetReaderTrackOutput(track: $0, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+        }
+        let types: [SCStreamOutputType] = [.screen, .audio, .microphone]
+        for output in outputs {
+            output.alwaysCopiesSampleData = false
+            reader.add(output)
+        }
+        precondition(reader.startReading())
+        var samples = outputs.map { $0.copyNextSampleBuffer() }
+        while let index = samples.indices.filter({ samples[$0] != nil }).min(by: {
+            samples[$0]!.presentationTimeStamp < samples[$1]!.presentationTimeStamp
+        }), let sample = samples[index] {
+            writer.queue.sync { writer.append(sample, type: types[index]) }
+            samples[index] = outputs[index].copyNextSampleBuffer()
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        precondition(reader.status == .completed)
+        try await Task.sleep(for: .milliseconds(500))
     }
 }

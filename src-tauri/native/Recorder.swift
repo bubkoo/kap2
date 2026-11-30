@@ -102,6 +102,7 @@ final class Recorder {
     private var recoveryInitialized = false
     private var forceRecoveryQuit = false
     private var discardHistoryOnQuit = false
+    private var confirmingDiscard = false
     private var picker: RegionPicker?
     private var mediaPicker: MediaSourcePicker?
     private var session: Session?
@@ -385,7 +386,7 @@ final class Recorder {
             session.frameRate = VideoTimecode.nominalRate(requestedFPS)
             try recovery.setCaptureFrameRate(session.frameRate, for: session.id)
         }
-        let url = try recovery.beginPart(session.id)
+        let url = try recovery.beginPart(session.id, fragmented: true)
         let sessionID = session.id
         let segmentID = segment.id
         let writer = try ScreenRecordingWriter(url: url, width: config.width, height: config.height,
@@ -477,6 +478,27 @@ final class Recorder {
             showRecovery()
             return
         }
+        beginStopping(session)
+    }
+
+    func discardRecording() {
+        guard let session, session.phase == .recording || session.phase == .paused,
+              !confirmingDiscard else { return }
+        confirmingDiscard = true
+        defer { confirmingDiscard = false }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Discard this recording?"
+        alert.informativeText = "The current recording and its segments will be moved to the Trash."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let discard = alert.addButton(withTitle: "Discard")
+        discard.hasDestructiveAction = true
+        discard.keyEquivalent = ""
+        NSApp.activate()
+        guard alert.runModal() == .alertSecondButtonReturn, self.session === session,
+              session.phase == .recording || session.phase == .paused else { return }
+        session.discardRequested = true
         beginStopping(session)
     }
 
@@ -629,7 +651,7 @@ final class Recorder {
 
     private func saveRecording(_ session: Session) {
         session.startTask?.cancel()
-        guard let hooks = stopPluginHooks(session, applyName: true) else {
+        guard let hooks = stopPluginHooks(session, applyName: !session.discardRequested) else {
             publishRecording(session)
             return
         }
@@ -644,6 +666,20 @@ final class Recorder {
     }
 
     private func publishRecording(_ session: Session) {
+        if session.discardRequested {
+            do { try recovery.discardCapture(session.id) }
+            catch {
+                quitWhenSaved = false
+                recovery.report(session.id, "Could not discard the recording. " + error.localizedDescription)
+                showRecovery()
+            }
+            release(session, stopPlugins: false)
+            if quitWhenSaved {
+                quitWhenSaved = false
+                quit()
+            }
+            return
+        }
         release(session, stopPlugins: false)
         do { try recovery.save(session.id) }
         catch {
@@ -973,6 +1009,7 @@ private final class Session {
     var plugins: [KapPluginService] = []
     var pluginOptions: [String: Any] = [:]
     var delayed = false
+    var discardRequested = false
     private var beganRecording: ContinuousClock.Instant?
     private var completedDuration = Duration.zero
     var elapsed: Duration { completedDuration + (beganRecording.map { $0.duration(to: .now) } ?? .zero) }

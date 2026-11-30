@@ -39,7 +39,9 @@ struct RecoveryRecording: Codable, Identifiable, Sendable {
     struct Part: Codable, Sendable {
         let name: String
         var finished = false
+        var fragmented: Bool?
         var completedName: String { "completed-\(name)" }
+        var isRecoveryCandidate: Bool { finished || fragmented == true }
 
         func readableURL(in folder: URL) -> URL {
             let completed = folder.appending(path: completedName)
@@ -71,19 +73,21 @@ struct RecoveryRecording: Codable, Identifiable, Sendable {
 
     var completedCount: Int { parts.filter(\.finished).count }
     var unfinishedCount: Int { parts.count - completedCount }
+    var hasRecoveryCandidates: Bool { parts.contains(where: \.isRecoveryCandidate) }
     var needsAttention: Bool { phase != .saved || unfinishedCount > 0 || issue != nil }
 }
 
 enum RecoveryError: LocalizedError {
-    case unavailable, noCompletedParts, busy, inUse, changedSource, outputExists
+    case unavailable, noCompletedParts, busy, inUse, changedSource, outputExists, pluginCleanupPending
     var errorDescription: String? {
         switch self {
         case .unavailable: "A segment is missing, empty or unreadable. Its files have been kept."
-        case .noCompletedParts: "No readable completed segments are available. Unfinished files have been kept unchanged."
+        case .noCompletedParts: "No playable recording data could be recovered. The source files are still available."
         case .busy: "Wait for the current recording or save to finish before recovering."
         case .inUse: "This recording is in use by another Kap2 process."
         case .changedSource: "A source segment changed during recovery. No video was published; please try again after recording has stopped."
         case .outputExists: "A file already exists at this location. Choose Save As… to preserve it."
+        case .pluginCleanupPending: "A recording plugin still needs cleanup."
         }
     }
 }
@@ -176,10 +180,20 @@ final class RecordingRecovery {
         notify()
     }
 
-    func beginPart(_ id: UUID, format: PartFormat = .mp4) throws -> URL {
+    func discardCapture(_ id: UUID) throws {
+        guard activeCaptureID == id, let record = records[id], record.phase == .stopping, record.output == nil else {
+            throw RecoveryError.unavailable
+        }
+        guard record.pluginStates?.isEmpty != false else { throw RecoveryError.pluginCleanupPending }
+        try FileManager.default.trashItem(at: folder(id), resultingItemURL: nil)
+        records[id] = nil
+        endCapture(id)
+    }
+
+    func beginPart(_ id: UUID, format: PartFormat = .mp4, fragmented: Bool = false) throws -> URL {
         guard let record = records[id], record.output == nil else { throw RecoveryError.unavailable }
         let name = "part-\(record.parts.count + 1).\(format.rawValue)"
-        try update(id) { $0.parts.append(.init(name: name)) }
+        try update(id) { $0.parts.append(.init(name: name, fragmented: fragmented ? true : nil)) }
         return folder(id).appending(path: name)
     }
 
@@ -293,7 +307,8 @@ final class RecordingRecovery {
                 if let writer {
                     try await writer(snapshot.urls, staging, reportProgress)
                 } else {
-                    try await Self.write(snapshot.urls, staging, reportProgress, frameRate: record.captureFrameRate)
+                    try await Self.write(snapshot.urls, staging, reportProgress, frameRate: record.captureFrameRate,
+                                         includesFragments: snapshot.includesFragments)
                 }
                 try Task.checkCancellation()
                 for (url, stamp) in zip(snapshot.urls, snapshot.stamps) {
@@ -413,9 +428,9 @@ final class RecordingRecovery {
                     let record = try reconcile(read(from: folder))
                     if record.phase != .saved && record.phase != .failed && record.phase != .interrupted {
                         try setPhase(record.id, .interrupted,
-                                     issue: record.completedCount == 0
-                                         ? "No completed segments were found. Unfinished files are kept for inspection."
-                                         : "Recording was interrupted. Recover the completed segments below.")
+                                     issue: record.hasRecoveryCandidates
+                                         ? "Recording was interrupted. Recover the playable segments below."
+                                         : "No recoverable segments were found. The source files are still available.")
                     }
                 } catch RecoveryError.inUse {
                     continue
@@ -436,16 +451,21 @@ final class RecordingRecovery {
         var names: [String] = []
         var stamps: [RecoveryFileStamp] = []
         var notes: [String] = []
+        var includesFragments = false
     }
 
     private nonisolated static func inspect(_ record: RecoveryRecording, in folder: URL) async throws -> Snapshot {
         var result = Snapshot()
-        for part in record.parts where part.finished {
+        for part in record.parts {
             try Task.checkCancellation()
+            guard part.isRecoveryCandidate else {
+                result.notes.append("\(part.name) was kept separately because recording was interrupted.")
+                continue
+            }
             let url = part.readableURL(in: folder)
             do {
                 let stamp = try RecoveryFileStamp(url)
-                let asset = AVURLAsset(url: url)
+                let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: !part.finished])
                 let duration = try await asset.load(.duration)
                 guard duration.isNumeric, duration > .zero, try await asset.load(.isPlayable),
                       let video = try await asset.loadTracks(withMediaType: .video).first else {
@@ -464,13 +484,12 @@ final class RecordingRecovery {
                 result.urls.append(url)
                 result.names.append(part.name)
                 result.stamps.append(stamp)
+                if !part.finished {
+                    result.includesFragments = true
+                    result.notes.append("Recovered playable fragments from \(part.name). The source file was kept.")
+                }
             } catch is CancellationError { throw CancellationError() }
             catch { result.notes.append("\(part.name) could not be read and was kept unchanged.") }
-        }
-        if record.unfinishedCount > 0 {
-            let count = record.unfinishedCount
-            result.notes.append(count == 1 ? "The unfinished segment was kept separately."
-                : "\(count) unfinished segments were kept separately.")
         }
         guard !result.urls.isEmpty else { throw RecoveryError.noCompletedParts }
         return result
@@ -478,14 +497,31 @@ final class RecordingRecovery {
 
     nonisolated static func write(_ sources: [URL], _ destination: URL,
                                   _ progress: @escaping @Sendable (Double) async -> Void,
-                                  frameRate: Int? = nil) async throws {
-        if sources.count == 1, try await canReuseSegment(sources[0], frameRate: frameRate) {
-            try await Task.detached(priority: .utility) {
-                try Task.checkCancellation()
-                if link(sources[0].path, destination.path) != 0 {
-                    try FileManager.default.copyItem(at: sources[0], to: destination)
+                                  frameRate: Int? = nil, includesFragments: Bool = false) async throws {
+        if sources.count == 1, try await canReuseSegment(sources[0], frameRate: includesFragments ? nil : frameRate) {
+            if includesFragments {
+                // Remux the readable prefix with its timestamps and separate audio tracks.
+                let asset = AVURLAsset(url: sources[0], options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+                    throw RecoveryError.unavailable
                 }
-            }.value
+                export.shouldOptimizeForNetworkUse = true
+                let states = export.states(updateInterval: 1)
+                let monitor = Task {
+                    for await state in states {
+                        if case let .exporting(value) = state { await progress(value.fractionCompleted) }
+                    }
+                }
+                defer { monitor.cancel() }
+                try await export.export(to: destination, as: .mp4)
+            } else {
+                try await Task.detached(priority: .utility) {
+                    try Task.checkCancellation()
+                    if link(sources[0].path, destination.path) != 0 {
+                        try FileManager.default.copyItem(at: sources[0], to: destination)
+                    }
+                }.value
+            }
         } else {
             try await RecordingJoin.write(sources, to: destination, preferredFrameRate: frameRate, progress: progress)
         }

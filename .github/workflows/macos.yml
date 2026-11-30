@@ -1,0 +1,104 @@
+name: macOS
+
+on:
+  push:
+    branches: [main, 'kap2/**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.17.0'
+          cache: npm
+      - name: Install build and media tools
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal --component rustfmt
+          rustup default 1.93.0
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            brew install ffmpeg
+          fi
+          npm ci
+      - name: Run regressions
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
+          python3 scripts/verify-recording-recovery.py
+          python3 scripts/verify-recording-join.py
+          history_test=$(mktemp -d)
+          xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
+            src-tauri/native/RecordingLibrary.swift scripts/verify-history.swift \
+            -o "$history_test/verify-history"
+          "$history_test/verify-history"
+          ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=s=960x540:r=30' \
+            -t 8 -c:v libx264 -preset ultrafast "$history_test/fixture.mp4"
+          xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
+            src-tauri/native/{VideoExport,VideoPreview,ExternalTool}.swift scripts/verify-export-cancel.swift \
+            -o "$history_test/verify-export-cancel"
+          "$history_test/verify-export-cancel" "$history_test"
+      - name: Build and inspect the Apple Silicon installer
+        run: bash scripts/package-macos.sh preview
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Kap2-macOS-arm64-preview
+          path: src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: validate
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the release version
+        run: |
+          version=$(plutil -extract version raw -o - src-tauri/tauri.conf.json)
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.17.0'
+          cache: npm
+      - name: Install build tools
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal
+          rustup default 1.93.0
+          npm ci
+      - name: Sign, notarize and inspect the installer
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          : "${APPLE_CERTIFICATE:?Add the exported signing certificate to GitHub Secrets.}"
+          : "${APPLE_API_KEY_P8:?Add the notarization private key to GitHub Secrets.}"
+          notary_dir=$(mktemp -d "$RUNNER_TEMP/kap2-notary.XXXXXX")
+          export APPLE_API_KEY_PATH="$notary_dir/notary.p8"
+          trap 'rm -f "$APPLE_API_KEY_PATH" && rmdir "$notary_dir"' EXIT
+          umask 077
+          printf '%s' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
+          unset APPLE_API_KEY_P8
+          bash scripts/package-macos.sh release
+      - name: Publish the private GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" src-tauri/target/release/bundle/dmg/*.dmg \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

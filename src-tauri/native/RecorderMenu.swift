@@ -42,7 +42,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     }
     var showPreferences: (() -> Void)?
     private enum Action: Int {
-        case prepare, camera, device, pause, stop, preferences, systemAudio, microphoneOff, microphoneDevice, openVideo,
+        case prepare, camera, device, pause, stop, discard, preferences, systemAudio, microphoneOff, microphoneDevice, openVideo,
              history, recovery, folder, plugins, toggleRecordPlugin, about, exportHistory, feedback, quit
     }
 
@@ -184,6 +184,8 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             menu.addItem(item(status == .recording ? "Pause Recording" : "Resume Recording", .pause))
             menu.addItem(item("Stop Recording", .stop))
+            menu.addItem(.separator())
+            menu.addItem(item("Discard Recording…", .discard, key: "d"))
         case .ready, .selecting, .recovery:
             if status == .selecting {
                 menu.addItem(item("Cancel Selection", .stop))
@@ -304,6 +306,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             case .device: recorder.chooseMedia(.device)
             case .pause: recorder.togglePause()
             case .stop: recorder.stop()
+            case .discard: recorder.discardRecording()
             case .systemAudio: kap2SetAudioPreferences(kap2AudioPreferences() ^ 1)
             case .microphoneOff: kap2SetAudioPreferences(kap2AudioPreferences() & ~2)
             case .microphoneDevice: AppOptions.shared.selectMicrophone(value, enable: true)

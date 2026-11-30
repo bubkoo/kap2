@@ -268,6 +268,10 @@ function serviceContext(message, job, config, metadata) {
     convert: (args, text = 'Converting') => {
       if (!Array.isArray(args) || args.some(value => typeof value !== 'string')) throw new Error('Expected FFmpeg arguments.');
       if (!message.ffmpeg) throw new Error('This edit plugin requires FFmpeg.');
+      // This published version passes the video reverse filter to FFmpeg's audio graph.
+      if (metadata.name === 'kap-reverse' && metadata.version === '1.0.2') {
+        args = args.map((value, index) => value === 'reverse' && args[index - 1] === '-af' ? 'areverse' : value);
+      }
       const controller = new AbortController();
       let pending = '';
       const convert = run(message.ffmpeg, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', ...args],

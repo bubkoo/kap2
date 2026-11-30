@@ -802,6 +802,7 @@ final class Editor: NSWindowController {
                     }
                     status = "Completed · \(service.title)"
                 }
+                try Task.checkCancellation()
                 completed = true
                 history.finish(historyID, status: .completed, detail: status)
                 if !resultView.isHidden { resultView.show(destination, format: request.format, status: status) }

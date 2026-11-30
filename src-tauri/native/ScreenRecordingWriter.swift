@@ -22,11 +22,15 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     private var lastVideo: CMSampleBuffer?
     private var startTime: CMTime?
     private var lastAudioEnd: CMTime?
+    private var captureClock: CMClock?
+    private var stillFrameTimer: DispatchSourceTimer?
     private var closing = false
 
     init(url: URL, width: Int, height: Int, frameDuration: CMTime, prefersHEVC: Bool,
          systemAudio: Bool, microphone: Bool, onEvent: @escaping @MainActor @Sendable (Event) -> Void) throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        writer.initialMovieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+        writer.movieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: width,
@@ -40,6 +44,8 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         ]
         settings[AVVideoCompressionPropertiesKey] = [
             AVVideoExpectedSourceFrameRateKey: 1 / frameDuration.seconds,
+            AVVideoMaxKeyFrameIntervalDurationKey: 2.0,
+            AVVideoAllowFrameReorderingKey: false,
             kVTCompressionPropertyKey_RealTime as String: true,
         ]
         videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
@@ -85,6 +91,7 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        if captureClock == nil, !closing { captureClock = stream.synchronizationClock }
         append(buffer, type: type)
     }
 
@@ -92,7 +99,8 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         queue.async { self.finishOnQueue(at: time) }
     }
 
-    private func append(_ buffer: CMSampleBuffer, type: SCStreamOutputType) {
+    // Called on the writer queue, including by the capture regression fixture.
+    func append(_ buffer: CMSampleBuffer, type: SCStreamOutputType) {
         guard !closing, buffer.isValid, CMSampleBufferDataIsReady(buffer),
               buffer.presentationTimeStamp.isNumeric else { return }
         if type == .screen {
@@ -166,7 +174,39 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         guard videoInput.append(buffer) else { fail(writer.error ?? WriterError.write); return }
         let isFirstFrame = lastVideo == nil
         lastVideo = buffer
-        if isFirstFrame { notify(.started) }
+        if isFirstFrame {
+            startStillFrameTimer()
+            notify(.started)
+        }
+    }
+
+    private func startStillFrameTimer() {
+        guard let captureClock else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            guard let self, let lastVideo else { return }
+            // ScreenCaptureKit can send only idle frames on a static desktop. Advance
+            // the writer without encoding at full frame rate when nothing changes.
+            let time = CMClockGetTime(captureClock) - CMTime(value: 1, timescale: 4)
+            if time - lastVideo.presentationTimeStamp >= CMTime(value: 1, timescale: 1) {
+                repeatLastFrame(at: time)
+            }
+        }
+        stillFrameTimer = timer
+        timer.resume()
+    }
+
+    private func repeatLastFrame(at time: CMTime) {
+        guard let lastVideo else { return }
+        var timing = CMSampleTimingInfo(duration: frameDuration, presentationTimeStamp: time,
+                                        decodeTimeStamp: .invalid)
+        var frame: CMSampleBuffer?
+        if CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: lastVideo,
+                                                 sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                                                 sampleBufferOut: &frame) == noErr, let frame {
+            appendVideo(frame)
+        }
     }
 
     private func finishOnQueue(at time: CMTime?) {
@@ -183,17 +223,12 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         // A static desktop can go several seconds without a new screen frame.
         let finalFrameTime = end - frameDuration
         if finalFrameTime > videoEnd {
-            var timing = CMSampleTimingInfo(duration: frameDuration, presentationTimeStamp: finalFrameTime,
-                                            decodeTimeStamp: .invalid)
-            var frame: CMSampleBuffer?
-            if CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: lastVideo,
-                                                     sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                                                     sampleBufferOut: &frame) == noErr, let frame {
-                appendVideo(frame)
-                guard !closing else { return }
-            }
+            repeatLastFrame(at: finalFrameTime)
+            guard !closing else { return }
         }
         closing = true
+        stillFrameTimer?.cancel()
+        stillFrameTimer = nil
         self.lastVideo = nil
         writer.endSession(atSourceTime: end)
         videoInput.markAsFinished()
@@ -208,6 +243,8 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     private func fail(_ error: any Error) {
         guard !closing else { return }
         closing = true
+        stillFrameTimer?.cancel()
+        stillFrameTimer = nil
         firstVideo = nil
         lastVideo = nil
         pendingAudio.removeAll()

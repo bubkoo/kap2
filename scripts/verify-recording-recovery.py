@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def run(*args):
-    return subprocess.check_output(args, stderr=subprocess.PIPE, timeout=120)
+    return subprocess.check_output(args, stderr=subprocess.STDOUT, timeout=120)
 
 
 def encode(path, color, frequency):
@@ -83,7 +83,15 @@ def verify(root):
     executable = root / 'verify-recovery'
     run('xcrun', 'swiftc', '-swift-version', '6', '-target', 'arm64-apple-macosx15.0',
         str(REPO / 'src-tauri/native/RecordingRecovery.swift'), str(REPO / 'src-tauri/native/RecordingJoin.swift'),
+        str(REPO / 'src-tauri/native/ScreenRecordingWriter.swift'),
         str(REPO / 'scripts/verify-recovery.swift'), '-o', str(executable))
+    capture_fixture = root / 'capture-input.mp4'
+    run('ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30',
+        '-f', 'lavfi', '-i', 'sine=frequency=500:sample_rate=48000',
+        '-f', 'lavfi', '-i', 'sine=frequency=900:sample_rate=48000',
+        '-t', '36', '-map', '0:v', '-map', '1:a', '-map', '2:a',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', str(capture_fixture))
+    killed_seed(executable, 'fragmented', root, capture_fixture, second)
     for mode in ['seed', 'saving', 'publish']:
         killed_seed(executable, mode, root, first, second)
     print(run(str(executable), 'verify', str(root), str(first), str(second)).decode().strip())
@@ -91,6 +99,13 @@ def verify(root):
                [('seed.mp4', 2), ('saving.mp4', 2), ('publish.mp4', 2), ('retried.mp4', 1),
                 ('missing/retried-write.mp4', 1), ('partial.mp4', 1), ('delayed.mp4', 1)]]
     results.append(check_colors_and_audio(root / 'seed.mp4'))
+    partial = root / 'recovered-fragments.mp4'
+    info = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(partial)))
+    duration = float(info['format']['duration'])
+    assert 20 < duration < 36, duration
+    assert sum(s['codec_type'] == 'audio' for s in info['streams']) == 2, info
+    run('ffmpeg', '-v', 'error', '-xerror', '-nostdin', '-i', str(partial), '-map', '0', '-f', 'null', '-')
+    results.append({'file': partial.name, 'duration': duration, 'audio_tracks': 2, 'decoded': True})
     (root / 'results.json').write_text(json.dumps(results, indent=2))
     print(json.dumps(results, indent=2))
 
