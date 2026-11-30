@@ -48,6 +48,29 @@ jobs:
           "$history_test/verify-export-cancel" "$history_test"
       - name: Build and inspect the Apple Silicon installer
         run: bash scripts/package-macos.sh preview
+      - name: Verify a fresh app launch
+        run: |
+          app="$RUNNER_TEMP/Kap2.app"
+          ditto src-tauri/target/release/bundle/macos/kap2.app "$app"
+          open -n "$app"
+          xcrun swift - "$app" <<'SWIFT'
+          import AppKit
+          let path = URL(filePath: CommandLine.arguments[1]).resolvingSymlinksInPath()
+          let deadline = Date().addingTimeInterval(15)
+          var launched: NSRunningApplication?
+          while Date() < deadline {
+              launched = NSRunningApplication.runningApplications(withBundleIdentifier: "com.bubkoo.kap2").first {
+                  $0.bundleURL?.resolvingSymlinksInPath() == path && $0.isFinishedLaunching
+              }
+              if launched != nil { break }
+              Thread.sleep(forTimeInterval: 0.25)
+          }
+          guard let launched else { fatalError("Kap2 did not finish launching") }
+          Thread.sleep(forTimeInterval: 1)
+          precondition(!launched.isTerminated, "Kap2 exited after launching")
+          print("Kap2 launched from a fresh installation")
+          _ = launched.terminate()
+          SWIFT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Kap2-macOS-arm64-preview
