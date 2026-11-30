@@ -3,22 +3,6 @@ import AVFoundation
 import Darwin
 import ServiceManagement
 
-@_cdecl("kap2_resize_preferences")
-@MainActor
-func kap2ResizePreferences(_ pointer: UnsafeMutableRawPointer, _ contentHeight: Double) {
-    let window = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
-    guard let screen = window.screen ?? NSScreen.main else { return }
-    let available = screen.visibleFrame.insetBy(dx: 0, dy: 16)
-    let current = window.frame
-    let titleHeight = current.height - window.contentLayoutRect.height
-    let height = min(max(contentHeight + titleHeight, window.minSize.height), available.height)
-    let top = min(max(current.maxY, available.minY + height), available.maxY)
-    let frame = NSRect(x: current.minX, y: top - height, width: current.width, height: height)
-    guard frame != current else { return }
-    let animate = window.isVisible && !window.inLiveResize && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    window.setFrame(frame, display: window.isVisible, animate: animate)
-}
-
 @MainActor
 final class AppOptions: NSObject {
     static let shared = AppOptions()

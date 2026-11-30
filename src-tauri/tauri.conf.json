@@ -14,10 +14,13 @@
       {
         "label": "main",
         "title": "Preferences",
-        "width": 520,
-        "height": 410,
+        "width": 720,
+        "height": 550,
         "minWidth": 455,
-        "minHeight": 180,
+        "minHeight": 550,
+        "maxHeight": 550,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
         "visible": false,
         "resizable": true,
         "maximizable": false

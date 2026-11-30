@@ -1,5 +1,25 @@
 import AppKit
 
+@_cdecl("kap2_configure_preferences_titlebar")
+@MainActor
+func kap2ConfigurePreferencesTitlebar(_ pointer: UnsafeMutableRawPointer) {
+    let window = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
+    let frame = window.frame
+    let minimumContentSize = window.contentMinSize
+    let maximumContentSize = window.contentMaxSize
+
+    // AppKit expands the height limits when it adds a toolbar.
+    window.contentMinSize.height = 0
+    window.contentMaxSize.height = .greatestFiniteMagnitude
+    window.toolbarStyle = .unified
+    window.toolbar = NSToolbar(identifier: "PreferencesTitlebar")
+    window.titlebarSeparatorStyle = .none
+
+    window.contentMinSize = minimumContentSize
+    window.contentMaxSize = maximumContentSize
+    window.setFrame(frame, display: false)
+}
+
 @MainActor
 func setCenteredWindowTitle(_ title: String, on window: NSWindow) {
     window.title = title
@@ -10,13 +30,6 @@ func setCenteredWindowTitle(_ title: String, on window: NSWindow) {
         window.toolbarStyle = .unifiedCompact
         window.toolbar = CenteredTitleToolbar(title)
     }
-}
-
-@_cdecl("kap2_center_preferences_title")
-@MainActor
-func kap2CenterPreferencesTitle(_ pointer: UnsafeMutableRawPointer) {
-    let window = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
-    setCenteredWindowTitle("Preferences", on: window)
 }
 
 @MainActor

@@ -62,8 +62,9 @@ export function parseAccelerator(text: string): RecordingShortcut | undefined {
   return validCode(result.code) ? result : undefined;
 }
 
-export default function ShortcutInput({ shortcut, onChange }: {
+export default function ShortcutInput({ shortcut, describedBy, onChange }: {
   shortcut: RecordingShortcut;
+  describedBy: string;
   onChange: (shortcut: RecordingShortcut) => void;
 }) {
   const [capturing, setCapturing] = useState(false);
@@ -91,6 +92,6 @@ export default function ShortcutInput({ shortcut, onChange }: {
   }
 
   return <input className="shortcut-input" type="text" readOnly value={capturing ? "" : shortcutLabel(shortcut)}
-    aria-label="Toggle Recording Shortcut" placeholder="Press keys…" onFocus={() => setCapturing(true)}
+    aria-label="Toggle Recording Shortcut" aria-describedby={describedBy} placeholder="Press keys…" onFocus={() => setCapturing(true)}
     onBlur={() => setCapturing(false)} onKeyDown={capture} onPaste={paste} />;
 }

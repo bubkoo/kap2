@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import PluginConfiguration, { type PluginSettings } from "./PluginConfiguration";
@@ -29,10 +29,9 @@ function requestPlugin<T>(request: Request) {
 
 const displayName = (name: string) => name.replace(/^kap-/, "");
 
-export default function PluginPreferences({ active, navigation, listRef }: {
+export default function PluginPreferences({ active, navigation }: {
   active: boolean;
   navigation?: PluginNavigation;
-  listRef: Ref<HTMLUListElement>;
 }) {
   const [view, setView] = useState<"discover" | "installed">("discover");
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -169,7 +168,7 @@ export default function PluginPreferences({ active, navigation, listRef }: {
         ? <p className="option-note" role="status">Could not refresh. Showing the saved plugin list.</p>
         : <p role="alert">{catalogError}</p>)}
       <div className="plugin-list settings-card">
-      <ul ref={listRef} aria-label={view === "discover" ? "Discover plugins" : "Installed plugins"}>
+      <ul aria-label={view === "discover" ? "Discover plugins" : "Installed plugins"}>
         {rows.map((row) => {
           const local = installedByName.get(row.name);
           const remote = registryByName.get(row.name);

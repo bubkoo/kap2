@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ShortcutInput, { type RecordingShortcut } from "./ShortcutInput";
@@ -37,8 +37,6 @@ const sections = [
   { value: "plugins", label: "Plugins" },
 ] as const;
 
-const pluginContentHeightLimit = 580;
-
 function usePreference<T>(command: string, event: string, onError: (message: string) => void) {
   const [value, setValue] = useState<T>();
 
@@ -66,7 +64,11 @@ function usePreference<T>(command: string, event: string, onError: (message: str
 }
 
 function Group({ title, children }: { title: string; children: ReactNode }) {
-  return <fieldset className="settings-card"><legend>{title}</legend>{children}</fieldset>;
+  const titleID = useId();
+  return <section className="settings-group" aria-labelledby={titleID}>
+    <h2 id={titleID}>{title}</h2>
+    <div className="settings-card">{children}</div>
+  </section>;
 }
 
 function Toggle({ title, description, enabled, disabled, onChange }: {
@@ -89,38 +91,12 @@ export default function App() {
   const [error, setError] = useState("");
   const [options, setOptions] = useState<AppOptions>();
   const viewportRef = useRef<HTMLDivElement>(null);
-  const panelsRef = useRef<HTMLDivElement>(null);
-  const [pluginRows, setPluginRows] = useState<HTMLUListElement | null>(null);
   const appearance = usePreference<Appearance>("appearance_preference", "appearance-changed", setError);
   const sources = usePreference<number>("audio_preferences", "audio-preferences-changed", setError);
 
   useLayoutEffect(() => {
-    const viewport = viewportRef.current;
-    const panels = panelsRef.current;
-    if (!viewport || !panels) return;
-    viewport.scrollTop = 0;
-
-    const list = section === "plugins" ? pluginRows?.parentElement : undefined;
-    let requestedHeight = 0;
-    const fit = () => {
-      // Add back the rows clipped by the plugin list so it can grow with its contents.
-      const listOverflow = list ? list.scrollHeight - list.clientHeight : 0;
-      const chrome = window.innerHeight - viewport.getBoundingClientRect().height;
-      const panelHeight = Math.max(panels.getBoundingClientRect().height, panels.scrollHeight);
-      const fittedHeight = Math.ceil(chrome + panelHeight + listOverflow);
-      const height = section === "plugins" ? Math.min(fittedHeight, pluginContentHeightLimit) : fittedHeight;
-      if (height === requestedHeight) return;
-      requestedHeight = height;
-      void invoke("resize_preferences", { height }).catch((error) => {
-        console.error("Could not fit the preferences window.", error);
-      });
-    };
-    const observer = new ResizeObserver(fit);
-    observer.observe(panels);
-    if (list && pluginRows) observer.observe(pluginRows);
-    fit();
-    return () => observer.disconnect();
-  }, [section, pluginRows]);
+    viewportRef.current?.scrollTo(0, 0);
+  }, [section]);
 
   useEffect(() => {
     let mounted = true;
@@ -189,7 +165,9 @@ export default function App() {
     const length = sections.length;
     let next: number;
     switch (event.key) {
+      case "ArrowUp":
       case "ArrowLeft": next = (index + length - 1) % length; break;
+      case "ArrowDown":
       case "ArrowRight": next = (index + 1) % length; break;
       case "Home": next = 0; break;
       case "End": next = length - 1; break;
@@ -198,7 +176,7 @@ export default function App() {
     event.preventDefault();
     const value = sections[next].value;
     selectSection(value);
-    document.getElementById(`preferences-tab-${value}`)?.focus();
+    document.getElementById(`preferences-tab-${value}`)?.focus({ preventScroll: true });
   }
 
   const microphone = Boolean((sources ?? 0) & 2);
@@ -207,15 +185,21 @@ export default function App() {
 
   return (
     <main>
-      <div className="segments settings-navigation" role="tablist" aria-label="Preference sections">
+      <header className="settings-titlebar" data-tauri-drag-region="deep">
+        <h1>Preferences</h1>
+      </header>
+      <div className="settings-navigation" role="tablist" aria-orientation="vertical" aria-label="Preference sections">
         {sections.map(({ value, label }, index) => (
-          <button className="segment" key={value} id={`preferences-tab-${value}`} role="tab"
+          <button className="settings-tab" type="button" key={value} id={`preferences-tab-${value}`} role="tab"
             aria-selected={section === value} aria-controls={`preferences-panel-${value}`} tabIndex={section === value ? 0 : -1}
-            onClick={() => selectSection(value)} onKeyDown={(event) => moveTab(event, index)}>{label}</button>
+            onClick={() => selectSection(value)} onKeyDown={(event) => moveTab(event, index)}>
+            <span className="settings-tab-icon" data-icon={value} aria-hidden="true" />
+            {label}
+          </button>
         ))}
       </div>
       <div className="settings-content" ref={viewportRef}>
-      <div className="settings-panels" ref={panelsRef}>
+      <div className="settings-panels">
       {error && <p className="preferences-error" role="alert">{error}</p>}
       <section className="settings-section" role="tabpanel" id="preferences-panel-recording"
         aria-labelledby="preferences-tab-recording" hidden={section !== "recording"}>
@@ -277,28 +261,34 @@ export default function App() {
       </section>
       <section className="settings-section" role="tabpanel" id="preferences-panel-general"
         aria-labelledby="preferences-tab-general" hidden={section !== "general"}>
-        <Group title="Appearance">
-          <div className="segments appearance-options">
-            {appearances.map(({ value, label }) => (
-              <label key={value}>
-                <input type="radio" name="appearance" value={value}
-                  disabled={appearance === undefined} checked={appearance === value}
-                  onChange={() => void perform("set_appearance", { appearance: value })} />
-                <span>{label}</span>
-              </label>
-            ))}
+        <div className="settings-card">
+          <div className="option-row">
+            <span className="option-label">Appearance</span>
+            <div className="segments appearance-options" role="radiogroup" aria-label="Appearance">
+              {appearances.map(({ value, label }) => (
+                <label key={value}>
+                  <input type="radio" name="appearance" value={value}
+                    disabled={appearance === undefined} checked={appearance === value}
+                    onChange={() => void perform("set_appearance", { appearance: value })} />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
           </div>
-        </Group>
+        </div>
         <Group title="Keyboard Shortcuts">
           <Toggle title="Enable Global Shortcut" enabled={options?.shortcutsEnabled ?? true} disabled={!options}
             onChange={(enabled) => option("shortcutsEnabled", enabled)} />
-          {options?.shortcutsEnabled && <div className="option-row">
-            <span className="option-label">Toggle Recording<small>Press a key combination or paste an accelerator.</small></span>
-            <ShortcutInput shortcut={options.shortcut} onChange={(value) => option("shortcut", value)} />
+          {options?.shortcutsEnabled && <div className="option-row shortcut-row">
+            <span className="option-label">Toggle Recording
+              <small className="shortcut-hint" id="recording-shortcut-hint">Press a key combination or paste an accelerator.</small>
+            </span>
+            <ShortcutInput shortcut={options.shortcut} describedBy="recording-shortcut-hint"
+              onChange={(value) => option("shortcut", value)} />
           </div>}
           {options?.shortcutIssue && <p className="option-note">{options.shortcutIssue}</p>}
         </Group>
-        <Group title="Startup">
+        <div className="settings-card">
           <Toggle title="Start Automatically" description="Open Kap2 when you log in."
             enabled={options?.loginStatus === "enabled" || options?.loginStatus === "requiresApproval"}
             disabled={!options || options.loginStatus === "unavailable"}
@@ -308,9 +298,9 @@ export default function App() {
             <button onClick={() => action("loginItems")}>Open System Settings</button>
           </div>}
           {options?.loginStatus === "unavailable" && <p className="option-note">Login Items is unavailable for this build.</p>}
-        </Group>
+        </div>
       </section>
-      <PluginPreferences active={section === "plugins"} navigation={pluginNavigation} listRef={setPluginRows} />
+      <PluginPreferences active={section === "plugins"} navigation={pluginNavigation} />
       </div>
       </div>
     </main>

@@ -10,53 +10,148 @@
   --hover: light-dark(#f7f7fa, #39393b);
   --accent: light-dark(#0064ce, #65adff);
   --secondary: light-dark(#63636a, #c1c1c7);
+  --sidebar: light-dark(#ececf0, #26262a);
+  --selection: light-dark(#dbe9fd, #193a5c);
+  --selection-text: light-dark(#0059bc, #a6ceff);
 }
 
 :root[data-appearance="light"] { color-scheme: light; }
 :root[data-appearance="dark"] { color-scheme: dark; }
 
-body { margin: 0; }
+body { margin: 0; overflow: hidden; }
 
 main {
-  box-sizing: border-box;
+  --settings-titlebar-height: 52px;
+  --settings-sidebar-width: 196px;
+  --settings-sidebar-inset: 8px;
   height: 100vh;
-  padding: 20px;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 16px;
+  grid-template: var(--settings-titlebar-height) minmax(0, 1fr) / var(--settings-sidebar-width) minmax(0, 1fr);
+}
+
+.settings-titlebar {
+  grid-area: 1 / 1 / 2 / -1;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding-inline-start: var(--settings-sidebar-width);
+  user-select: none;
+}
+
+.settings-titlebar h1 {
+  margin: 0;
+  font: inherit;
+  font-weight: 650;
+}
+
+.settings-navigation {
+  grid-area: 1 / 1 / -1 / 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  margin: var(--settings-sidebar-inset) 0 var(--settings-sidebar-inset) var(--settings-sidebar-inset);
+  padding: calc(var(--settings-titlebar-height) - var(--settings-sidebar-inset) + 2px) 7px 7px;
+  overflow: auto;
+  border-radius: 18px;
+  background: var(--sidebar);
+}
+
+.settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 39px;
+  padding-inline: 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  text-align: start;
+}
+
+.settings-tab[aria-selected="true"] {
+  background: var(--selection);
+  color: var(--selection-text);
+  font-weight: 650;
+}
+
+.settings-tab-icon {
+  flex: 0 0 21px;
+  height: 21px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: var(--icon-fill);
+  box-shadow: 0 1px 2px #0002;
+}
+
+.settings-tab-icon::before {
+  content: "";
+  width: 15px;
+  height: 15px;
+  background: #fff;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+.settings-tab-icon[data-icon="general"] {
+  --icon: url("./assets/preferences-general.png");
+  --icon-fill: light-dark(#657083, #737e91);
+}
+.settings-tab-icon[data-icon="recording"] {
+  --icon: url("./assets/preferences-recording.png");
+  --icon-fill: light-dark(#c63d48, #be4550);
+}
+.settings-tab-icon[data-icon="export"] {
+  --icon: url("./assets/preferences-export.png");
+  --icon-fill: light-dark(#256bc3, #326dc0);
+}
+.settings-tab-icon[data-icon="plugins"] {
+  --icon: url("./assets/preferences-plugins.png");
+  --icon-fill: light-dark(#7756bd, #815dc0);
+}
+
+@media (max-width: 540px) {
+  main { --settings-sidebar-width: 122px; }
+  .settings-navigation { padding-inline: 5px; }
+  .settings-tab { gap: 6px; padding-inline: 5px; }
 }
 
 .settings-content {
+  grid-area: 2 / 2;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
-  margin: 0 -3px -4px;
 }
 
 .settings-panels {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding: 2px 3px 4px;
+  padding: 8px 20px 20px;
 }
 
-.settings-panels:has(.plugins-panel:not([hidden]) > .plugin-list) { max-height: 100%; }
-.settings-section { display: grid; gap: 16px; align-content: start; }
+.settings-panels:has(.plugins-panel:not([hidden]) > .plugin-list) { height: 100%; }
+.settings-section { display: grid; gap: 13px; align-content: start; }
 .settings-section.plugins-panel { display: flex; }
 .settings-section[hidden] { display: none; }
 .settings-content .preferences-error { flex: none; margin-bottom: 12px; }
 
+.settings-group { display: grid; gap: 5px; min-width: 0; }
+.settings-group h2 {
+  margin: 0;
+  padding-inline: 13px;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 650;
+}
+
 .settings-card {
   min-inline-size: 0;
   margin: 0;
-  padding: 7px 14px 8px;
+  padding: 0 12px;
   border: 1px solid var(--outline);
-  border-radius: 20px;
+  border-radius: 15px;
   background: var(--surface);
-}
-
-legend {
-  padding: 0 5px;
-  font-weight: 650;
 }
 
 .segments {
@@ -67,8 +162,6 @@ legend {
   border-radius: 12px;
   background: var(--track);
 }
-
-.segments.settings-navigation { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 
 .segment,
 .appearance-options span {
@@ -83,7 +176,6 @@ legend {
   width: 165px;
 }
 .segment[aria-pressed="true"],
-.segment[aria-selected="true"],
 .appearance-options input:checked + span {
   border-color: var(--outline);
   background: var(--surface);
@@ -91,7 +183,7 @@ legend {
   font-weight: 600;
 }
 
-.appearance-options { margin: 4px 0; }
+.appearance-options { width: min(190px, 60%); }
 .appearance-options label {
   position: relative;
   display: grid;
@@ -122,12 +214,13 @@ input:focus-visible {
 }
 
 .option-row {
+  box-sizing: border-box;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 14px;
-  min-height: 36px;
-  padding: 5px 1px;
+  min-height: 52px;
+  padding: 11px 0;
 }
 
 .option-row + .option-row { border-top: 1px solid var(--outline); }
@@ -146,6 +239,36 @@ input:focus-visible {
   line-height: 1.35;
 }
 .option-note { margin: 4px 0 8px; }
+.shortcut-row .shortcut-hint { display: none; }
+.shortcut-row:focus-within .shortcut-hint { display: block; }
+
+input[role="switch"] {
+  appearance: none;
+  flex: 0 0 auto;
+  position: relative;
+  width: 30px;
+  height: 17px;
+  margin: 0;
+  border: 1px solid var(--outline);
+  border-radius: 10px;
+  background: light-dark(#c9c9d0, #56565d);
+  cursor: pointer;
+}
+
+input[role="switch"]::after {
+  content: "";
+  position: absolute;
+  inset: 1px auto auto 1px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px #0003;
+}
+
+input[role="switch"]:checked { background: light-dark(#0076ee, #1683ef); }
+input[role="switch"]:checked::after { inset-inline-start: 14px; }
+input[role="switch"]:disabled { opacity: 0.55; cursor: default; }
 
 .library-actions {
   display: grid;
@@ -175,6 +298,7 @@ button:hover { background: var(--hover); }
 select { max-width: 48%; min-height: 29px; }
 
 .shortcut-input {
+  flex: 0 0 auto;
   width: 126px;
   min-height: 28px;
   padding-inline: 8px;
