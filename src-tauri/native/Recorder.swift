@@ -74,6 +74,20 @@ func kap2ReopenEditor() -> Bool {
     Recorder.shared.reopenEditor()
 }
 
+@_cdecl("kap2_restore_menu_bar_mode_if_idle")
+@MainActor
+func kap2RestoreMenuBarModeIfIdle() {
+    guard NSApp.activationPolicy() == .regular else { return }
+    // Wait for the window to leave the screen before checking for other open windows.
+    DispatchQueue.main.async {
+        guard NSApp.activationPolicy() == .regular, NSApp.modalWindow == nil else { return }
+        let hasOpenWindow = NSApp.windows.contains { window in
+            window.isMiniaturized || (window.isVisible && window.canBecomeMain)
+        }
+        if !hasOpenWindow { NSApp.setActivationPolicy(.accessory) }
+    }
+}
+
 @MainActor
 final class Recorder {
     static let shared = Recorder()

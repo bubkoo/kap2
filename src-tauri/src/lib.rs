@@ -117,6 +117,7 @@ unsafe extern "C" {
     fn kap2_initialize_recorder_menu(show_preferences: extern "C" fn());
     fn kap2_configure_preferences_titlebar(window: *mut c_void);
     fn kap2_reopen_editor() -> bool;
+    fn kap2_restore_menu_bar_mode_if_idle();
     fn kap2_set_quit_callback(callback: extern "C" fn());
     fn kap2_audio_preferences() -> i32;
     fn kap2_set_audio_preferences(sources: i32);
@@ -291,7 +292,11 @@ pub fn run() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                if window.hide().is_ok() {
+                    let _ = window.run_on_main_thread(|| unsafe {
+                        kap2_restore_menu_bar_mode_if_idle();
+                    });
+                }
             }
         })
         .setup(|app| {

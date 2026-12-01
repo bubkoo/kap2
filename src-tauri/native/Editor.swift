@@ -288,8 +288,8 @@ final class Editor: NSWindowController {
                 self.playbackDidEnd()
             }
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(windowClosing),
-                                               name: NSWindow.willCloseNotification, object: window)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowClosing(_:)),
+                                               name: NSWindow.willCloseNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(windowLostFocus),
                                                name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowGainedFocus),
@@ -895,7 +895,9 @@ final class Editor: NSWindowController {
         syncPlayback()
     }
 
-    @objc private func windowClosing() {
+    @objc private func windowClosing(_ notification: Notification) {
+        kap2RestoreMenuBarModeIfIdle()
+        guard (notification.object as? NSWindow) === window else { return }
         exportToolbar?.closeOptions()
         persistEdits()
         do { try library.flush() } catch { library.report(error) }
@@ -904,7 +906,6 @@ final class Editor: NSWindowController {
         player.pause()
         resultView.pause()
         updatePlaybackButton()
-        NSApp.setActivationPolicy(.accessory)
     }
 
     private func setPosition(_ seconds: Double) {
