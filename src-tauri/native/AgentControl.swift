@@ -38,7 +38,7 @@ final class AgentControl {
     private func handle(_ request: ControlRequest) async -> ControlResponse {
         do {
             guard request.version == 1 else {
-                throw ControlFailure("UNSUPPORTED_VERSION", "Use the kap2ctl included in this version of Kap2.")
+                throw ControlFailure("UNSUPPORTED_VERSION", "Use the executable from this version of Kap2.")
             }
             try checkAccess()
             let recordings = Recorder.shared.recordings

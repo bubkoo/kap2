@@ -1,6 +1,12 @@
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    println!("cargo:rerun-if-env-changed=TOOLCHAINS");
     let sources = [
         "native/Appearance.swift",
         "native/AppOptions.swift",
@@ -78,10 +84,6 @@ fn main() {
     for source in cli_sources {
         println!("cargo:rerun-if-changed={source}");
     }
-    let rust_target = env::var("TARGET").expect("Cargo target triple");
-    let cli = format!("binaries/kap2ctl-{rust_target}");
-    fs::create_dir_all("binaries").expect("create the Kap2 sidecar directory");
-    let cli_build = out.join("kap2ctl-build");
     let mut swift_build = Command::new("xcrun");
     swift_build
         .args([
@@ -91,24 +93,48 @@ fn main() {
             "control",
             "--scratch-path",
         ])
-        .arg(cli_build)
+        .arg(out.join("control-build"))
         .args([
             "--triple",
             &swift_target,
             "-c",
             "release",
+            "--product",
+            "Kap2Control",
             "--force-resolved-versions",
         ]);
-    let status = swift_build.status().expect("build kap2ctl");
-    assert!(status.success(), "could not build kap2ctl");
-    let cli_bin = swift_build
+    let status = swift_build
+        .status()
+        .expect("build the Kap2 control library");
+    assert!(status.success(), "could not build the Kap2 control library");
+    let control_output = swift_build
         .arg("--show-bin-path")
         .output()
-        .expect("locate kap2ctl");
-    assert!(cli_bin.status.success(), "could not locate kap2ctl");
-    let cli_bin = String::from_utf8(cli_bin.stdout).expect("kap2ctl build path");
-    fs::copy(PathBuf::from(cli_bin.trim()).join("kap2ctl"), cli)
-        .expect("stage kap2ctl for bundling");
+        .expect("locate the Kap2 control library");
+    assert!(
+        control_output.status.success(),
+        "could not locate the Kap2 control library"
+    );
+    let control_path = String::from_utf8(control_output.stdout).expect("Kap2 control library path");
+    println!("cargo:rustc-link-search=native={}", control_path.trim());
+    println!("cargo:rustc-link-lib=static=Kap2Control");
+
+    // Swift package dependencies may autolink compatibility archives from the toolchain.
+    let output = Command::new("xcrun")
+        .args(["--find", "swiftc"])
+        .output()
+        .expect("locate Swift compiler");
+    assert!(output.status.success(), "could not locate Swift compiler");
+    let swiftc = String::from_utf8(output.stdout).expect("Swift compiler path");
+    let swift_libraries = Path::new(swiftc.trim())
+        .parent()
+        .and_then(Path::parent)
+        .expect("Swift toolchain usr directory")
+        .join("lib/swift/macosx");
+    println!(
+        "cargo:rustc-link-search=native={}",
+        swift_libraries.display()
+    );
 
     let output = Command::new("xcrun")
         .args(["--sdk", "macosx", "--show-sdk-path"])

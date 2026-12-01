@@ -35,7 +35,6 @@
     "targets": [
       "app"
     ],
-    "externalBin": ["binaries/kap2ctl"],
     "resources": {
       "resources/kap-plugin-host.cjs": "kap-plugin-host.cjs"
     },

@@ -1,4 +1,5 @@
 import Darwin
+import Dispatch
 import Foundation
 
 struct ControlClient {
@@ -28,12 +29,11 @@ struct ControlClient {
                 try await Task.sleep(for: .milliseconds(125))
             }
         } while clock.now < deadline
-        throw ControlFailure("APP_UNAVAILABLE", "Could not connect to Kap2. Open the Kap2 app that includes kap2ctl.")
+        throw ControlFailure("APP_UNAVAILABLE", "Could not connect to Kap2. Open Kap2 and try again.")
     }
 
     private func launchKap2() throws {
-        let executable = URL(filePath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-        let bundle = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let bundle = Bundle.main.bundleURL
         let launcher = Process()
         launcher.executableURL = URL(filePath: "/usr/bin/open")
         launcher.arguments = bundle.pathExtension == "app"
@@ -45,27 +45,34 @@ struct ControlClient {
     }
 }
 
-@main
-struct Kap2CLI {
-    private static let usage = """
-        kap2ctl targets [--json]
-        kap2ctl record --target TARGET_ID --duration 15s [--request-id UUID] [--wait | --no-wait] [--json]
-        kap2ctl recording RECORDING_ID [--json]
-        kap2ctl stop RECORDING_ID [--json]
-        kap2ctl export --asset ASSET_ID --format mp4|gif [--start-ms MS] [--end-ms MS] [--request-id UUID] [--no-wait] [--json]
-        kap2ctl export-status JOB_ID [--json]
-        kap2ctl cancel-export JOB_ID [--json]
-        kap2ctl mcp
+@_cdecl("kap2_run_command_line")
+public func kap2RunCommandLine() {
+    let arguments = Array(CommandLine.arguments.dropFirst())
+    Task { await Kap2CLI.main(arguments) }
+    dispatchMain()
+}
 
+private enum Kap2CLI {
+    private static let usage = """
+        kap2
+        kap2 --mcp
+        kap2 targets [--json]
+        kap2 record --target TARGET_ID --duration 15s [--request-id UUID] [--wait | --no-wait] [--json]
+        kap2 recording RECORDING_ID [--json]
+        kap2 stop RECORDING_ID [--json]
+        kap2 export --asset ASSET_ID --format mp4|gif [--start-ms MS] [--end-ms MS] [--request-id UUID] [--no-wait] [--json]
+        kap2 export-status JOB_ID [--json]
+        kap2 cancel-export JOB_ID [--json]
+
+        Run without arguments to open the desktop app.
         Turn on Allow Local Agent Access in the Kap2 menu.
         Record waits for a saved MP4 by default. Durations are whole seconds from 1 to 60.
         """
 
-    static func main() async {
-        let isMCP = CommandLine.arguments.dropFirst().first == "mcp"
-        let diagnostics = isMCP ? FileHandle.standardError : FileHandle.standardOutput
+    static func main(_ arguments: [String]) async {
+        let diagnostics = arguments.first == "--mcp" ? FileHandle.standardError : FileHandle.standardOutput
         do {
-            let success = try await run(Array(CommandLine.arguments.dropFirst()))
+            let success = try await run(arguments)
             exit(success ? EXIT_SUCCESS : EXIT_FAILURE)
         } catch let failure as ControlFailure {
             try? write(ControlResponse(error: failure), to: diagnostics)
@@ -141,12 +148,12 @@ struct Kap2CLI {
             guard let job = response.export else { throw invalidResponse }
             try write(job)
             return true
-        case "mcp":
+        case "--mcp":
             try options.finish()
             try await Kap2MCP.serve(client)
             return true
         default:
-            throw ControlFailure("INVALID_ARGUMENTS", "Unknown command. Run kap2ctl --help.")
+            throw ControlFailure("INVALID_ARGUMENTS", "Unknown command. Run kap2 --help.")
         }
     }
 
@@ -238,7 +245,7 @@ private struct Options {
 
     func finish() throws {
         guard arguments.isEmpty else {
-            throw ControlFailure("INVALID_ARGUMENTS", "Unexpected arguments. Run kap2ctl --help.")
+            throw ControlFailure("INVALID_ARGUMENTS", "Unexpected arguments. Run kap2 --help.")
         }
     }
 }

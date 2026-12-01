@@ -113,6 +113,7 @@ impl From<i32> for Appearance {
 }
 
 unsafe extern "C" {
+    fn kap2_run_command_line();
     fn kap2_initialize_recorder_menu(show_preferences: extern "C" fn());
     fn kap2_configure_preferences_titlebar(window: *mut c_void);
     fn kap2_reopen_editor() -> bool;
@@ -262,6 +263,11 @@ fn import_paths(app: &tauri::AppHandle, paths: &[PathBuf]) {
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).is_some() {
+        unsafe { kap2_run_command_line() };
+        return;
+    }
+
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             audio_preferences,

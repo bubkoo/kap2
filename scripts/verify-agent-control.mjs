@@ -4,14 +4,21 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 
 const executable = process.argv[2]
-assert.ok(executable, 'Pass the path to the bundled kap2ctl executable')
+assert.ok(executable, 'Pass the path to the bundled kap2 executable')
 
-const cli = spawnSync(executable, ['targets', '--json'], { encoding: 'utf8', timeout: 20_000 })
-assert.ifError(cli.error)
-assert.equal(cli.status, 1, cli.stdout + cli.stderr)
-assert.equal(JSON.parse(cli.stdout).error.code, 'AGENT_ACCESS_DISABLED')
+const help = spawnSync(executable, ['--help'], { encoding: 'utf8', timeout: 5_000 })
+assert.ifError(help.error)
+assert.equal(help.status, 0, help.stdout + help.stderr)
+assert.match(help.stdout, /^kap2 --mcp$/m)
 
-const processMCP = spawn(executable, ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'] })
+const invalid = spawnSync(executable, ['--mcp', '--invalid'], { encoding: 'utf8', timeout: 5_000 })
+assert.ifError(invalid.error)
+assert.equal(invalid.status, 1)
+assert.equal(invalid.stdout, '')
+assert.equal(JSON.parse(invalid.stderr).error.code, 'INVALID_ARGUMENTS')
+
+const processMCP = spawn(executable, ['--mcp'], { stdio: ['pipe', 'pipe', 'inherit'] })
+const mcpExit = once(processMCP, 'exit')
 const deadline = setTimeout(() => processMCP.kill('SIGKILL'), 20_000)
 const lines = createInterface({ input: processMCP.stdout })
 const messages = lines[Symbol.asyncIterator]()
@@ -64,10 +71,17 @@ try {
   })
   assert.equal(recording.isError, true)
   assert.equal(recording.structuredContent.error.code, 'AGENT_ACCESS_DISABLED')
-  console.log('PASS bundled CLI and stdio MCP enforce the default agent access setting')
+  processMCP.stdin.end()
+  assert.deepEqual(await mcpExit, [0, null])
 } finally {
   clearTimeout(deadline)
   lines.close()
   processMCP.stdin.end()
   processMCP.kill()
 }
+
+const cli = spawnSync(executable, ['targets', '--json'], { encoding: 'utf8', timeout: 20_000 })
+assert.ifError(cli.error)
+assert.equal(cli.status, 1, cli.stdout + cli.stderr)
+assert.equal(JSON.parse(cli.stdout).error.code, 'AGENT_ACCESS_DISABLED')
+console.log('PASS bundled kap2 command line and stdio MCP enforce the default agent access setting')
