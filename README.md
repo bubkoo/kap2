@@ -98,6 +98,10 @@ Swift capture and editing code runs inside the app process. Grant screen recordi
 APPLE_SIGNING_IDENTITY=- npm run tauri build -- --bundles app --debug
 ```
 
+Install a local build in `/Applications/Kap2.app` with `bash scripts/install-local.sh`. This builds the signed app bundle, stages it, waits for Kap2 to quit, then replaces and opens it. Run `bash scripts/install-local.sh --reuse` to install the most recent release bundle from this checkout. If the installed bundle already matches, the script exits immediately.
+
+The installer uses ad hoc signing by default. Set `APPLE_SIGNING_IDENTITY` to a valid signing identity in your Keychain to use it for local builds. macOS may request Screen Recording permission again after a signing requirement change.
+
 ## Validation
 
 The macOS workflow builds an Apple Silicon installer and runs the media and history regressions on macOS 15. To build and verify a local preview installer, run `npm ci` and `bash scripts/package-macos.sh preview`. The DMG is in `src-tauri/target/release/bundle/dmg`.

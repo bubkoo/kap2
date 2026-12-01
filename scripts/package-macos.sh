@@ -3,10 +3,17 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 mode=${1:-preview}
+bundles=app,dmg
 case "$mode" in
   preview)
     unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
     export APPLE_SIGNING_IDENTITY=-
+    ;;
+  local)
+    unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+    unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
+    export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+    bundles=app
     ;;
   release)
     : "${APPLE_SIGNING_IDENTITY:?Set the Developer ID Application signing identity.}"
@@ -16,14 +23,14 @@ case "$mode" in
     [[ -r "$APPLE_API_KEY_PATH" ]]
     ;;
   *)
-    printf 'Usage: bash scripts/package-macos.sh [preview|release]\n' >&2
+    printf 'Usage: bash scripts/package-macos.sh [preview|local|release]\n' >&2
     exit 2
     ;;
 esac
 
 [[ "$(uname -m)" == arm64 ]]
 export CARGO_TARGET_DIR="$PWD/src-tauri/target"
-npm run tauri build -- --bundles app,dmg --ci -- --locked
+npm run tauri build -- --bundles "$bundles" --ci -- --locked
 
 config=src-tauri/tauri.conf.json
 product=$(/usr/bin/plutil -extract productName raw -o - "$config")
@@ -48,6 +55,10 @@ verify_app() {
 }
 
 verify_app "$app"
+if [[ "$mode" == local ]]; then
+  printf 'Verified local app %s\n' "$app"
+  exit 0
+fi
 if [[ "$mode" == release ]]; then
   signature=$(/usr/bin/codesign -dvv "$app" 2>&1)
   [[ "$signature" == *"Authority=Developer ID Application:"* ]]
