@@ -351,6 +351,15 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
         back.layer?.backgroundColor = color.withAlphaComponent(0.09).cgColor
     }
 
+    func showOpeningSettings() {
+        direction = nil
+        arrow.isHidden = true
+        setArrowAnimating(false)
+        prompt.attributedStringValue = NSAttributedString(string: "Opening System Settings…", attributes: [
+            .font: NSFont.systemFont(ofSize: 13)
+        ])
+    }
+
     func point(_ direction: Direction) {
         guard self.direction != direction else { return }
         self.direction = direction
@@ -360,6 +369,7 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
         CATransaction.setDisableActions(true)
         arrow.path = path
         arrow.shadowPath = path
+        arrow.isHidden = false
         CATransaction.commit()
         let destination = "Drag Kap2 into the list \(direction.destination)"
         let message = direction == .up ? "\(destination) to allow \(permission.name)." : destination
@@ -470,7 +480,7 @@ final class PermissionHelpPanel: NSPanel {
     }
 
     private enum Stage {
-        case instructions, guiding, handedOff
+        case instructions, openingSettings, guiding, handedOff
     }
 
     private let recordingPermission: RecordingPermission?
@@ -479,13 +489,13 @@ final class PermissionHelpPanel: NSPanel {
     private let settingsGuide: PermissionSettingsGuide?
     private let guideWindow: PermissionGuidePanel?
     private var stage = Stage.instructions
-    private var openedAt = ContinuousClock.now
-    private var reachedSettings = false
+    private var openingSettings: Task<Void, Never>?
     private var guideFrame: CGRect?
     private var attachmentAnimationEnds = ContinuousClock.now
     private var dropArea: CGRect?
     private var measuredWindow: PermissionSettingsWindow?
     private var listInWindow: CGRect?
+    private var listWaitUntil = ContinuousClock.now
     private var nextMeasurement = ContinuousClock.now
     private var measuring: Task<Void, Never>?
 
@@ -630,6 +640,7 @@ final class PermissionHelpPanel: NSPanel {
     private func waitForAccess(to permission: RecordingPermission) async -> Bool {
         showCentered()
         defer {
+            openingSettings?.cancel()
             measuring?.cancel()
             hideSettingsGuide()
             orderOut(nil)
@@ -674,21 +685,38 @@ final class PermissionHelpPanel: NSPanel {
     }
 
     private func openSettings(for permission: RecordingPermission) {
+        guard openingSettings == nil else { return }
         let address = "x-apple.systempreferences:com.apple.preference.security?Privacy_\(permission.rawValue)"
-        guard let url = URL(string: address), NSWorkspace.shared.open(url) else {
-            detail.stringValue = "Open Privacy & Security → \(permission.paneName) in System Settings."
-            resizeToFit()
-            return
-        }
+        guard let url = URL(string: address) else { return }
         permission.rememberScreenRequest()
-        if let requestRow {
-            stage = .guiding
-            openedAt = .now
+        if let requestRow, let guide = settingsGuide, let guideWindow {
+            stage = .openingSettings
             level = .normal
             requestRow.setDetached(true)
+            guide.showOpeningSettings()
+            contentView?.layoutSubtreeIfNeeded()
+            let row = convertToScreen(requestRow.convert(requestRow.bounds, to: nil))
+            let available = screen?.visibleFrame.insetBy(dx: 8, dy: 8) ?? frame
+            let width = min(frame.width, available.width)
+            let height = ceil(guide.fittingSize.height) + PermissionGuidePanel.arrowHeadroom
+            let x = min(max(row.minX - PermissionSettingsGuide.rowInset, available.minX), available.maxX - width)
+            let y = min(max(row.midY - height / 2, available.minY), available.maxY - height)
+            guideWindow.setFrame(CGRect(x: x, y: y, width: width, height: height), display: true)
+            guideWindow.orderFrontRegardless()
         } else {
             detail.stringValue = "Enable Kap2 in \(permission.paneName) in System Settings."
             resizeToFit()
+        }
+
+        openingSettings = Task { [weak self] in
+            let opened = (try? await NSWorkspace.shared.open(url, configuration: .init())) != nil
+            guard !Task.isCancelled, let self, self.isVisible else { return }
+            self.openingSettings = nil
+            guard !opened else { return }
+            permission.clearScreenRequest()
+            self.restoreInstructions(activate: true)
+            self.detail.stringValue = "Open Privacy & Security → \(permission.paneName) in System Settings."
+            self.resizeToFit()
         }
     }
 
@@ -700,10 +728,11 @@ final class PermissionHelpPanel: NSPanel {
 
     private func restoreInstructions(activate: Bool) {
         stage = .instructions
+        openingSettings?.cancel()
+        openingSettings = nil
         measuring?.cancel()
         measuring = nil
         nextMeasurement = .now
-        reachedSettings = false
         guideFrame = nil
         attachmentAnimationEnds = .now
         dropArea = nil
@@ -735,23 +764,26 @@ final class PermissionHelpPanel: NSPanel {
         guard let guideWindow, let guide = settingsGuide, !guide.card.isDragging else { return }
         let settingsInFront = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == PermissionSettingsWindow.bundleID
         guard settingsInFront, let settings = PermissionSettingsWindow.current(), let primary = NSScreen.screens.first else {
+            // A foreground System Settings process can exist before its window is ready.
+            guard stage != .openingSettings else { return }
             hideSettingsGuide()
-            if reachedSettings ? (NSApp.isActive || settingsInFront) : openedAt.duration(to: .now) > .seconds(2) {
+            if NSApp.isActive || settingsInFront {
                 restoreInstructions(activate: false)
             }
             return
         }
 
-        reachedSettings = true
-        guard stage == .guiding else { return }
+        guard stage != .handedOff else { return }
+        if measuredWindow == nil { listWaitUntil = .now.advanced(by: .milliseconds(300)) }
         if measuredWindow?.id != settings.id || measuredWindow?.bounds.size != settings.bounds.size {
             listInWindow = nil
             nextMeasurement = .now
         }
         measuredWindow = settings
         refreshList(in: settings)
-        if guideFrame == nil, measuring != nil, openedAt.duration(to: .now) < .milliseconds(300) { return }
+        if stage == .openingSettings, measuring != nil, ContinuousClock.now < listWaitUntil { return }
         guard ContinuousClock.now >= attachmentAnimationEnds else { return }
+        stage = .guiding
 
         let window = settings.onScreen(settings.bounds, relativeTo: primary.frame.maxY)
         let measured = listInWindow.map {
@@ -769,24 +801,14 @@ final class PermissionHelpPanel: NSPanel {
         let frame = CGRect(x: placement.frame.minX, y: placement.frame.minY, width: placement.frame.width,
                            height: placement.frame.height + PermissionGuidePanel.arrowHeadroom)
         if guideFrame != frame || guideWindow.frame.integral != frame.integral {
-            if guideFrame == nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-               let requestRow {
-                let row = convertToScreen(requestRow.convert(requestRow.bounds, to: nil))
-                var start = frame
-                start.origin = CGPoint(x: row.minX - PermissionSettingsGuide.rowInset,
-                                       y: row.midY - placement.frame.height / 2)
-                guideWindow.setFrame(start, display: true)
-                guideWindow.alphaValue = 0
-                guideWindow.orderFrontRegardless()
+            if guideFrame == nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 attachmentAnimationEnds = .now.advanced(by: .milliseconds(240))
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.22
                     context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                    guideWindow.animator().alphaValue = 1
                     guideWindow.animator().setFrame(frame, display: true)
                 }
             } else {
-                guideWindow.alphaValue = 1
                 guideWindow.setFrame(frame, display: true)
             }
             guideFrame = frame
@@ -810,7 +832,7 @@ final class PermissionHelpPanel: NSPanel {
             }
             guard let self, !Task.isCancelled else { return }
             self.measuring = nil
-            guard self.stage == .guiding, self.measuredWindow?.id == settings.id,
+            guard self.stage == .openingSettings || self.stage == .guiding, self.measuredWindow?.id == settings.id,
                   self.measuredWindow?.bounds.size == settings.bounds.size else { return }
             // A newer translation can reuse the list location from the earlier frame.
             if let list {
