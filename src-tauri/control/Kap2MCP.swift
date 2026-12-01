@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import MCP
 
 enum Kap2MCP {
@@ -20,7 +21,7 @@ enum Kap2MCP {
                 return try result(ControlResponse(error: ControlFailure("OPERATION_FAILED", error.localizedDescription)))
             }
         }
-        try await server.start(transport: StdioTransport())
+        try await server.start(transport: Kap2StdioTransport())
         await server.waitUntilCompleted()
     }
 
@@ -123,5 +124,48 @@ enum Kap2MCP {
         private func optionalInteger(_ name: String, in arguments: [String: Value]) throws -> Int? {
             arguments[name] == nil ? nil : try integer(name, in: arguments)
         }
+    }
+}
+
+private actor Kap2StdioTransport: Transport {
+    private let stdio = StdioTransport()
+    nonisolated var logger: Logger { stdio.logger }
+
+    func connect() async throws { try await stdio.connect() }
+    func disconnect() async { await stdio.disconnect() }
+    func send(_ data: Data) async throws { try await stdio.send(data) }
+
+    func receive() -> AsyncThrowingStream<Data, Error> {
+        AsyncThrowingStream { continuation in
+            let reader = Task {
+                do {
+                    for try await data in await stdio.receive() {
+                        continuation.yield(Self.compatibleInitialize(data))
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in reader.cancel() }
+        }
+    }
+
+    private static func compatibleInitialize(_ data: Data) -> Data {
+        guard var message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              message["jsonrpc"] as? String == "2.0",
+              message["method"] as? String == Initialize.name,
+              message["id"] != nil,
+              var params = message["params"] as? [String: Any],
+              var capabilities = params["capabilities"] as? [String: Any],
+              let experimental = capabilities["experimental"] as? [String: Any] else { return data }
+
+        // SDK 0.12.1 requires strings here. Kap2 only negotiates standard capabilities.
+        let supported = experimental.compactMapValues { $0 as? String }
+        guard supported.count != experimental.count else { return data }
+        capabilities["experimental"] = supported
+        params["capabilities"] = capabilities
+        message["params"] = params
+        return (try? JSONSerialization.data(withJSONObject: message)) ?? data
     }
 }

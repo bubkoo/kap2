@@ -17,68 +17,81 @@ assert.equal(invalid.status, 1)
 assert.equal(invalid.stdout, '')
 assert.equal(JSON.parse(invalid.stderr).error.code, 'INVALID_ARGUMENTS')
 
-const processMCP = spawn(executable, ['--mcp'], { stdio: ['pipe', 'pipe', 'inherit'] })
-const mcpExit = once(processMCP, 'exit')
-const deadline = setTimeout(() => processMCP.kill('SIGKILL'), 20_000)
-const lines = createInterface({ input: processMCP.stdout })
-const messages = lines[Symbol.asyncIterator]()
-let nextID = 0
+async function verifyMCP(initializeParams, initializeID) {
+  const processMCP = spawn(executable, ['--mcp'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const mcpExit = once(processMCP, 'exit')
+  const deadline = setTimeout(() => processMCP.kill('SIGKILL'), 20_000)
+  const lines = createInterface({ input: processMCP.stdout })
+  const messages = lines[Symbol.asyncIterator]()
+  let nextID = initializeID
 
-function send(message) {
-  processMCP.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
-}
+  function send(message) {
+    processMCP.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+  }
 
-async function request(method, params) {
-  const id = ++nextID
-  send({ id, method, params })
-  while (true) {
-    const line = await messages.next()
-    assert.ok(!line.done, `MCP exited before answering ${method}`)
-    const response = JSON.parse(line.value)
-    if (!Object.hasOwn(response, 'id')) continue
-    assert.equal(response.id, id)
-    assert.equal(response.error, undefined, JSON.stringify(response))
-    return response.result
+  async function request(method, params) {
+    const id = nextID++
+    send({ id, method, params })
+    while (true) {
+      const line = await messages.next()
+      assert.ok(!line.done, `MCP exited before answering ${method}`)
+      const response = JSON.parse(line.value)
+      if (!Object.hasOwn(response, 'id')) continue
+      assert.equal(response.id, id)
+      assert.equal(response.error, undefined, JSON.stringify(response))
+      return response.result
+    }
+  }
+
+  try {
+    await once(processMCP, 'spawn')
+    const server = await request('initialize', initializeParams)
+    assert.equal(server.protocolVersion, initializeParams.protocolVersion)
+    assert.equal(server.serverInfo.name, 'Kap2')
+    send({ method: 'notifications/initialized' })
+
+    const { tools } = await request('tools/list')
+    assert.deepEqual(tools.map(tool => tool.name).sort(), [
+      'kap2_cancel_export',
+      'kap2_export_asset',
+      'kap2_get_export',
+      'kap2_get_recording',
+      'kap2_list_windows',
+      'kap2_start_recording',
+      'kap2_stop_recording',
+    ])
+
+    const recording = await request('tools/call', {
+      name: 'kap2_start_recording',
+      arguments: { target_id: 'b7a23adb-e043-4638-b450-684c4cc2ee2d', duration_seconds: 15 },
+    })
+    assert.equal(recording.isError, true)
+    assert.equal(recording.structuredContent.error.code, 'AGENT_ACCESS_DISABLED')
+    processMCP.stdin.end()
+    assert.deepEqual(await mcpExit, [0, null])
+    console.log(`PASS MCP handshake and agent access for ${initializeParams.clientInfo.name} ${initializeParams.clientInfo.version}`)
+  } finally {
+    clearTimeout(deadline)
+    lines.close()
+    if (!processMCP.stdin.writableEnded) processMCP.stdin.end()
+    if (processMCP.exitCode === null) processMCP.kill()
   }
 }
 
-try {
-  await once(processMCP, 'spawn')
-  const protocolVersion = '2025-11-25'
-  const server = await request('initialize', {
-    protocolVersion,
-    capabilities: {},
-    clientInfo: { name: 'Kap2 installer verification', version: '1' },
-  })
-  assert.equal(server.protocolVersion, protocolVersion)
-  assert.equal(server.serverInfo.name, 'Kap2')
-  send({ method: 'notifications/initialized' })
+await verifyMCP({
+  protocolVersion: '2025-11-25',
+  capabilities: {},
+  clientInfo: { name: 'Kap2 installer verification', version: '1' },
+}, 1)
 
-  const { tools } = await request('tools/list')
-  assert.deepEqual(tools.map(tool => tool.name).sort(), [
-    'kap2_cancel_export',
-    'kap2_export_asset',
-    'kap2_get_export',
-    'kap2_get_recording',
-    'kap2_list_windows',
-    'kap2_start_recording',
-    'kap2_stop_recording',
-  ])
-
-  const recording = await request('tools/call', {
-    name: 'kap2_start_recording',
-    arguments: { target_id: 'b7a23adb-e043-4638-b450-684c4cc2ee2d', duration_seconds: 15 },
-  })
-  assert.equal(recording.isError, true)
-  assert.equal(recording.structuredContent.error.code, 'AGENT_ACCESS_DISABLED')
-  processMCP.stdin.end()
-  assert.deepEqual(await mcpExit, [0, null])
-} finally {
-  clearTimeout(deadline)
-  lines.close()
-  processMCP.stdin.end()
-  processMCP.kill()
-}
+await verifyMCP({
+  protocolVersion: '2025-06-18',
+  capabilities: {
+    experimental: { 'codex/auth-change': {} },
+    elicitation: { form: {}, url: {} },
+  },
+  clientInfo: { name: 'codex-mcp-client', title: 'Codex', version: '0.172.0' },
+}, 0)
 
 const cli = spawnSync(executable, ['targets', '--json'], { encoding: 'utf8', timeout: 20_000 })
 assert.ifError(cli.error)
