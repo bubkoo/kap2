@@ -25,14 +25,8 @@ final class RecoveryWindow: NSWindowController {
         self.onOpen = onOpen
         self.onStop = onStop
         self.onQuit = onQuit
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let window = makeHistoryWindow("Recording Recovery")
         super.init(window: window)
-        setCenteredWindowTitle("Recording Recovery", on: window)
-        window.minSize = NSSize(width: 600, height: 400)
-        window.backgroundColor = .windowBackgroundColor
-        window.isReleasedWhenClosed = false
-        window.center()
 
         let title = NSTextField(labelWithString: "Recording Recovery")
         title.font = .systemFont(ofSize: 20, weight: .semibold)

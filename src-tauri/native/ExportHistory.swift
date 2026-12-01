@@ -102,6 +102,7 @@ final class ExportHistoryWindow: NSWindowController {
     private let history = ExportHistory.shared
     private let rows = NSStackView()
     private let status = NSTextField(wrappingLabelWithString: "")
+    private static let iconActionWidth: CGFloat = 34
 
     private enum Action: Int {
         case open, reveal, copy, openOriginal, cancel, retry
@@ -119,14 +120,8 @@ final class ExportHistoryWindow: NSWindowController {
     }
 
     private init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 570, height: 408),
-                              styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                              backing: .buffered, defer: false)
+        let window = makeHistoryWindow("Export History")
         super.init(window: window)
-        setCenteredWindowTitle("Export History", on: window)
-        window.minSize = NSSize(width: 440, height: 260)
-        window.isReleasedWhenClosed = false
-        window.center()
 
         let windowInset: CGFloat = 14
         let horizontalInsets = 2 * windowInset
@@ -200,6 +195,7 @@ final class ExportHistoryWindow: NSWindowController {
             let title = NSTextField(labelWithString: entry.output.lastPathComponent)
             title.font = .systemFont(ofSize: 13, weight: .semibold)
             title.lineBreakMode = .byTruncatingMiddle
+            title.toolTip = title.stringValue
             title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let date = entry.date.formatted(.dateTime.month().day().hour().minute())
             let subtitle = NSTextField(labelWithString:
@@ -211,6 +207,7 @@ final class ExportHistoryWindow: NSWindowController {
             let details = NSStackView(views: [title, subtitle])
             details.orientation = .vertical
             details.alignment = .leading
+            details.distribution = .fill
             details.spacing = 3
             let actions = availableActions(for: entry, hasOutput: hasOutput)
             var buttons = actions.inline.map { actionButton($0, for: entry) }
@@ -221,6 +218,7 @@ final class ExportHistoryWindow: NSWindowController {
                 options.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
                 options.controlSize = .small
                 options.setContentCompressionResistancePriority(.required, for: .horizontal)
+                options.widthAnchor.constraint(equalToConstant: Self.iconActionWidth).isActive = true
                 options.toolTip = "More Actions"
                 options.setAccessibilityLabel("More actions for \(entry.output.lastPathComponent)")
                 buttons.append(options)
@@ -228,17 +226,29 @@ final class ExportHistoryWindow: NSWindowController {
             let controls = NSStackView(views: buttons)
             controls.spacing = 6
             controls.alignment = .centerY
-            let row = Kap2SurfaceStack(frame: .zero)
-            row.orientation = .horizontal
+            controls.distribution = .fill
+            controls.translatesAutoresizingMaskIntoConstraints = false
+            let actionColumn = NSView()
+            actionColumn.addSubview(controls)
+            let row = Kap2SurfaceStack(views: [icon, details, actionColumn])
+            row.distribution = .fill
             row.alignment = .centerY
             row.spacing = 10
+            row.setCustomSpacing(24, after: details)
             row.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-            row.setViews([icon, details], in: .leading)
-            row.setViews([controls], in: .trailing)
             row.style(cornerRadius: 14)
             row.toolTip = entry.detail
             rows.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -horizontalInsets).isActive = true
+            NSLayoutConstraint.activate([
+                row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -horizontalInsets),
+                title.widthAnchor.constraint(equalTo: details.widthAnchor),
+                subtitle.widthAnchor.constraint(equalTo: details.widthAnchor),
+                actionColumn.widthAnchor.constraint(equalToConstant: 144),
+                controls.leadingAnchor.constraint(greaterThanOrEqualTo: actionColumn.leadingAnchor),
+                controls.trailingAnchor.constraint(equalTo: actionColumn.trailingAnchor),
+                controls.topAnchor.constraint(equalTo: actionColumn.topAnchor),
+                controls.bottomAnchor.constraint(equalTo: actionColumn.bottomAnchor)
+            ])
         }
     }
 
@@ -258,6 +268,7 @@ final class ExportHistoryWindow: NSWindowController {
         if action == .reveal, let image = NSImage(systemSymbolName: "folder", accessibilityDescription: action.title) {
             button.image = image
             button.imagePosition = .imageOnly
+            button.widthAnchor.constraint(equalToConstant: Self.iconActionWidth).isActive = true
         }
         button.controlSize = .small
         button.setContentCompressionResistancePriority(.required, for: .horizontal)

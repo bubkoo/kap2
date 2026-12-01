@@ -57,14 +57,8 @@ final class LibraryWindow: NSWindowController {
     init(library: RecordingLibrary = .shared, onOpen: @escaping (URL) -> Void) {
         self.library = library
         self.onOpen = onOpen
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 680, height: 540),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let window = makeHistoryWindow("Recording History")
         super.init(window: window)
-        setCenteredWindowTitle("Recording History", on: window)
-        window.minSize = NSSize(width: 560, height: 360)
-        window.backgroundColor = .windowBackgroundColor
-        window.isReleasedWhenClosed = false
-        window.center()
 
         let hint = NSTextField(labelWithString: "Drop a video to edit")
         hint.textColor = .secondaryLabelColor
