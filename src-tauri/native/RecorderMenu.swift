@@ -134,12 +134,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     }
 
     func showOptions(from button: NSView) {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        addOptions(to: menu, applicationMenu: false)
-        menu.addItem(.separator())
-        menu.addItem(item("Quit Kap2", .quit, key: "q"))
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+        makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
     }
 
     func installApplicationMenu() {

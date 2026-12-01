@@ -4,7 +4,7 @@ import AVFoundation
 @MainActor
 final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
     private static let microphonePreference = "cameraOnlyMicrophoneDevice"
-    private static let panelWidth: CGFloat = 424
+    private static let panelWidth: CGFloat = 400
     let mode: MediaCaptureMode
     private let video = NSPopUpButton()
     private let microphone = NSPopUpButton()
@@ -27,8 +27,10 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
         panel.isReleasedWhenClosed = false
         panel.delegate = self
 
-        let videoRow = row(mode == .camera ? "Camera" : "Device", video)
-        let audioRow = row("Microphone", microphone)
+        let videoLabel = NSTextField(labelWithString: mode == .camera ? "Camera" : "Device")
+        let microphoneLabel = NSTextField(labelWithString: "Microphone")
+        let videoRow = row(videoLabel, video)
+        let audioRow = row(microphoneLabel, microphone)
         notice.textColor = .secondaryLabelColor
         notice.isHidden = true
         let inputViews: [NSView] = mode == .camera ? [videoRow, audioRow] : [videoRow, notice]
@@ -64,6 +66,9 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
             source.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -2 * inset),
             actions.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -2 * inset)
         ] + inputViews.map { $0.widthAnchor.constraint(equalTo: source.widthAnchor, constant: -24) })
+        if mode == .camera {
+            videoLabel.widthAnchor.constraint(equalTo: microphoneLabel.widthAnchor).isActive = true
+        }
         panel.initialFirstResponder = video
 
         reload(videoID: UserDefaults.standard.string(forKey: videoPreference),
@@ -89,15 +94,17 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
         complete(chosen)
     }
 
-    private func row(_ label: String, _ control: NSPopUpButton) -> NSStackView {
-        control.setAccessibilityLabel(label)
-        let title = NSTextField(labelWithString: label)
-        title.widthAnchor.constraint(equalToConstant: 90).isActive = true
+    private func row(_ label: NSTextField, _ control: NSPopUpButton) -> NSStackView {
+        control.setAccessibilityLabel(label.stringValue)
+        control.cell?.lineBreakMode = .byTruncatingTail
+        label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        label.setContentCompressionResistancePriority(.required, for: .horizontal)
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
         control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let row = NSStackView(views: [title, control])
+        let row = NSStackView(views: [label, control])
+        row.distribution = .fill
         row.alignment = .centerY
-        row.spacing = 8
+        row.spacing = 12
         return row
     }
 

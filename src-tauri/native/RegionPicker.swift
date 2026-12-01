@@ -185,7 +185,7 @@ final class RegionPicker: NSObject {
             bubble.widthAnchor.constraint(equalToConstant: width),
             controls.widthAnchor.constraint(equalTo: bubble.widthAnchor, constant: -2 * inset),
             controls.heightAnchor.constraint(equalToConstant: controlHeight),
-            areaControls.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor),
+            areaControls.widthAnchor.constraint(equalTo: controls.widthAnchor),
             dimensions.widthAnchor.constraint(lessThanOrEqualTo: controls.widthAnchor)
         ])
         if let screen {
@@ -667,11 +667,16 @@ private final class AreaControls: NSStackView {
         ratios.action = #selector(ratioChanged)
         recent.addItem(withTitle: "Recent")
         let presets = NSStackView(views: [ratios, recent])
+        presets.distribution = .fillEqually
         presets.spacing = 10
         let divider = NSBox()
         divider.boxType = .separator
+        let sizeLabel = NSTextField(labelWithString: "Size")
+        let positionLabel = NSTextField(labelWithString: "Position")
         let guideLabel = NSTextField(labelWithString: "Guides")
-        guideLabel.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        for label in [sizeLabel, positionLabel, guideLabel] {
+            label.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        }
         for guide in AreaGuides.allCases {
             guidePicker.addItem(withTitle: guide.title)
             guidePicker.lastItem?.representedObject = guide.rawValue
@@ -682,20 +687,21 @@ private final class AreaControls: NSStackView {
         guidePicker.setAccessibilityLabel("Guides")
         guidePicker.target = self
         guidePicker.action = #selector(guidesChanged)
+        guidePicker.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let guideRow = NSStackView(views: [guideLabel, guidePicker])
+        guideRow.distribution = .fill
         guideRow.alignment = .centerY
-        guideRow.spacing = 7
-        addArrangedSubview(presets)
-        addArrangedSubview(divider)
-        addArrangedSubview(row("Size", fields[0], "×", fields[1]))
-        addArrangedSubview(row("Position", fields[2], ",", fields[3]))
-        addArrangedSubview(guideRow)
+        guideRow.spacing = 8
+        let sizeRow = row(sizeLabel, fields[0], "×", fields[1])
+        let positionRow = row(positionLabel, fields[2], ",", fields[3])
+        let sections: [NSView] = [presets, divider, sizeRow, positionRow, guideRow]
+        for section in sections { addArrangedSubview(section) }
         for field in fields {
             field.target = self
             field.action = #selector(commit(_:))
-            field.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        divider.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+        NSLayoutConstraint.activate(sections.map { $0.widthAnchor.constraint(equalTo: widthAnchor) })
     }
 
     required init?(coder: NSCoder) { nil }
@@ -731,12 +737,17 @@ private final class AreaControls: NSStackView {
         return true
     }
 
-    private func row(_ label: String, _ a: NSTextField, _ separator: String, _ b: NSTextField) -> NSStackView {
-        let name = NSTextField(labelWithString: label)
-        let row = NSStackView(views: [name, a, NSTextField(labelWithString: separator), b])
+    private func row(_ label: NSTextField, _ a: NSTextField, _ separator: String, _ b: NSTextField) -> NSStackView {
+        let mark = NSTextField(labelWithString: separator)
+        mark.alignment = .center
+        let row = NSStackView(views: [label, a, mark, b])
+        row.distribution = .fill
         row.alignment = .centerY
-        row.spacing = 7
-        name.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        row.spacing = 8
+        NSLayoutConstraint.activate([
+            a.widthAnchor.constraint(equalTo: b.widthAnchor),
+            mark.widthAnchor.constraint(equalToConstant: 14)
+        ])
         return row
     }
 
