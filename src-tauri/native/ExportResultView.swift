@@ -27,16 +27,16 @@ final class ExportResultView: NSView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        let back = NSButton(title: "Back to Editing", target: self, action: #selector(goBack))
+        let back = NSButton(title: L10n.text("export.backToEditing"), target: self, action: #selector(goBack))
         back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)
         back.imagePosition = .imageLeading
         back.bezelStyle = .rounded
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        cancel.title = "Cancel Export"
+        cancel.title = L10n.text("export.cancel")
         cancel.target = self
         cancel.action = #selector(cancelExport)
-        retry.title = "Retry…"
+        retry.title = L10n.text("common.retry")
         retry.target = self
         retry.action = #selector(retryExport)
         previewArea.addSubview(media)
@@ -77,8 +77,8 @@ final class ExportResultView: NSView {
         let metadata = NSStackView(views: [status, fileSize])
         metadata.alignment = .centerY
         metadata.spacing = 12
-        for (title, action) in [("Copy File", #selector(copyFile)), ("Open", #selector(openFile)),
-                                ("Show in Finder", #selector(revealFile))] {
+        for (title, action) in [(L10n.text("common.copyFile"), #selector(copyFile)), (L10n.text("common.open"), #selector(openFile)),
+                                (L10n.text("common.revealInFinder"), #selector(revealFile))] {
             let button = NSButton(title: title, target: self, action: action)
             button.bezelStyle = .rounded
             actions.addArrangedSubview(button)
@@ -145,7 +145,7 @@ final class ExportResultView: NSView {
         retry.isHidden = true
         cancel.isHidden = false
         cancel.isEnabled = true
-        updateStatus("Exporting \(format.title)…")
+        updateStatus(L10n.text("export.result.exporting", ["format": format.title]))
         progress.startAnimation(nil)
     }
 
@@ -181,9 +181,9 @@ final class ExportResultView: NSView {
                     video.isHidden = false
                     if window?.isKeyWindow == true { video.player?.play() }
                 } else {
-                    image.image = NSImage(systemSymbolName: "film", accessibilityDescription: "Exported Video")
+                    image.image = NSImage(systemSymbolName: "film", accessibilityDescription: L10n.text("export.result.video"))
                     image.isHidden = false
-                    updateStatus(status.stringValue + " · Use Open to play this format.")
+                    updateStatus(L10n.text("export.result.useOpen", ["status": status.stringValue]))
                 }
             }
         }
@@ -227,7 +227,7 @@ final class ExportResultView: NSView {
 
     @objc private func cancelExport() {
         cancel.isEnabled = false
-        updateStatus("Canceling export…")
+        updateStatus(L10n.text("export.result.canceling"))
         onCancel?()
     }
 
@@ -235,11 +235,11 @@ final class ExportResultView: NSView {
         guard let url else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        updateStatus(pasteboard.writeObjects([url as NSURL]) ? "Copied \(url.lastPathComponent)" : "Could not copy the file")
+        updateStatus(pasteboard.writeObjects([url as NSURL]) ? L10n.text("export.result.copied", ["filename": url.lastPathComponent]) : L10n.text("export.result.copyFailed"))
     }
 
     @objc private func openFile() {
-        if let url, !NSWorkspace.shared.open(url) { updateStatus("Could not open the exported file") }
+        if let url, !NSWorkspace.shared.open(url) { updateStatus(L10n.text("export.result.openFailed")) }
     }
 
     @objc private func revealFile() {

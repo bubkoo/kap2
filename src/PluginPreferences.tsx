@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import PluginConfiguration, { type PluginSettings } from "./PluginConfiguration";
+import { useText } from "./localization";
 import "./PluginPreferences.css";
 
 type Plugin = { name: string; version: string; url?: string; description?: string };
@@ -33,6 +34,7 @@ export default function PluginPreferences({ active, navigation }: {
   active: boolean;
   navigation?: PluginNavigation;
 }) {
+  const t = useText();
   const [view, setView] = useState<"discover" | "installed">("discover");
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [registry, setRegistry] = useState<Plugin[]>();
@@ -115,29 +117,29 @@ export default function PluginPreferences({ active, navigation }: {
   }
 
   async function confirmChange(action: "install" | "remove", name: string) {
-    const result = await run<null>({ action, name }, `${action === "install" ? "Installing" : "Removing"} ${name}…`);
+    const result = await run<null>({ action, name }, t(action === "install" ? "plugins.installingNamed" : "plugins.removingNamed", { name }));
     if (result !== null) return;
     setPage(undefined);
-    setStatus({ text: `${action === "install" ? "Installed" : "Removed"} ${name}` });
+    setStatus({ text: t(action === "install" ? "plugins.installedNamed" : "plugins.removedNamed", { name }) });
     void reloadInstalled();
   }
 
   async function configure(name: string) {
-    const settings = await run<PluginSettings>({ action: "configure", name }, "Loading configuration…");
+    const settings = await run<PluginSettings>({ action: "configure", name }, t("plugins.configure.loading"));
     if (settings) openPage({ kind: "configure", name, settings });
   }
 
   async function importFolder() {
-    if (await run<boolean>({ action: "importFolder" }, "Importing plugin…")) {
+    if (await run<boolean>({ action: "importFolder" }, t("plugins.importing"))) {
       setView("installed");
-      setStatus({ text: "Plugin installed." });
+      setStatus({ text: t("plugins.imported") });
       void reloadInstalled();
     }
   }
 
   async function toggleService(service: RecordService, enabled: boolean) {
-    if (await run<null>({ action: "recordService", id: service.id, enabled }, `Updating ${service.title}…`) === null) {
-      setStatus({ text: `${enabled ? "Enabled" : "Disabled"} · ${service.title}` });
+    if (await run<null>({ action: "recordService", id: service.id, enabled }, t("plugins.updatingService", { name: service.title })) === null) {
+      setStatus({ text: t(enabled ? "plugins.enabledService" : "plugins.disabledService", { name: service.title }) });
       void reloadInstalled();
     }
   }
@@ -156,19 +158,19 @@ export default function PluginPreferences({ active, navigation }: {
     aria-labelledby="preferences-tab-plugins" hidden={!active}>
     {!page && <>
       <div className="plugin-navigation">
-        <div className="segments plugin-views" role="group" aria-label="Plugin lists">
-          <button className="segment" aria-pressed={view === "discover"} onClick={() => setView("discover")}>Discover</button>
-          <button className="segment" aria-pressed={view === "installed"} onClick={() => setView("installed")}>Installed</button>
+        <div className="segments plugin-views" role="group" aria-label={t("plugins.lists")}>
+          <button className="segment" aria-pressed={view === "discover"} onClick={() => setView("discover")}>{t("plugins.discover")}</button>
+          <button className="segment" aria-pressed={view === "installed"} onClick={() => setView("installed")}>{t("plugins.installed")}</button>
         </div>
         {view === "discover" && <button disabled={loadingCatalog} onClick={() => void refreshCatalog()}>
-          {loadingCatalog ? "Refreshing…" : "Refresh"}
+          {loadingCatalog ? t("common.refreshing") : t("common.refresh")}
         </button>}
       </div>
       {view === "discover" && catalogError && (registry !== undefined
-        ? <p className="option-note" role="status">Could not refresh. Showing the saved plugin list.</p>
+        ? <p className="option-note" role="status">{t("plugins.cached")}</p>
         : <p role="alert">{catalogError}</p>)}
       <div className="plugin-list settings-card">
-      <ul aria-label={view === "discover" ? "Discover plugins" : "Installed plugins"}>
+      <ul aria-label={view === "discover" ? t("plugins.discoverList") : t("plugins.installedList")}>
         {rows.map((row) => {
           const local = installedByName.get(row.name);
           const remote = registryByName.get(row.name);
@@ -187,72 +189,72 @@ export default function PluginPreferences({ active, navigation }: {
               {description && <p title={description}>{description}</p>}
             </div>
             <div className="plugin-row-actions">
-              {local?.services.length ? <button disabled={!allowChanges} aria-label={`Recording Services for ${title}`}
-                onClick={() => openPage({ kind: "services", name: row.name })}>Services</button> : null}
-              {local?.hasConfig && <button disabled={!allowChanges} aria-label={`Configure ${title}`}
-                onClick={() => void configure(row.name)}>Configure</button>}
+              {local?.services.length ? <button disabled={!allowChanges} aria-label={t("plugins.recordServicesFor", { name: title })}
+                onClick={() => openPage({ kind: "services", name: row.name })}>{t("plugins.services")}</button> : null}
+              {local?.hasConfig && <button disabled={!allowChanges} aria-label={t("plugins.configureNamed", { name: title })}
+                onClick={() => void configure(row.name)}>{t("plugins.configure")}</button>}
               <input type="checkbox" role="switch" checked={Boolean(local)} disabled={!allowChanges}
-                aria-label={`${local ? "Remove" : "Install"} ${title}`}
+                aria-label={t(local ? "plugins.removeNamed" : "plugins.installNamed", { name: title })}
                 onChange={() => openPage({ kind: local ? "remove" : "install", name: row.name })} />
             </div>
           </li>;
         })}
         {rows.length === 0 && <li className="plugin-empty">
           {view === "installed" && snapshot ? <>
-            <strong>No Plugins Installed</strong><button onClick={() => setView("discover")}>Browse Plugins</button>
-          </> : <strong>{registry === undefined && catalogError ? "Could Not Load Plugins" :
-            !snapshot || registry === undefined ? "Loading Plugins…" : "No Plugins Found"}</strong>}
+            <strong>{t("plugins.emptyInstalled")}</strong><button onClick={() => setView("discover")}>{t("plugins.browse")}</button>
+          </> : <strong>{registry === undefined && catalogError ? t("plugins.error.load") :
+            !snapshot || registry === undefined ? t("plugins.loading") : t("plugins.empty")}</strong>}
         </li>}
       </ul>
       </div>
       <div className="plugin-actions plugin-list-actions">
-        <button disabled={!allowChanges} onClick={() => void importFolder()}>Import Folder…</button>
-        <button disabled={!allowChanges} onClick={() => { setPackageName(""); openPage({ kind: "npm" }); }}>Install from npm…</button>
+        <button disabled={!allowChanges} onClick={() => void importFolder()}>{t("plugins.import")}</button>
+        <button disabled={!allowChanges} onClick={() => { setPackageName(""); openPage({ kind: "npm" }); }}>{t("plugins.installNpmMenu")}</button>
       </div>
     </>}
     {(page?.kind === "install" || page?.kind === "remove") && <div className="plugin-detail">
       <div className="settings-card plugin-prompt">
-        <h2>{page.kind === "install" ? "Install" : "Remove"} {page.name}?</h2>
-        <p>{page.kind === "install" ? "Plugins run code on this Mac. Install packages you trust."
-          : "This removes the installed copy and its configuration."}</p>
+        <h2>{t(page.kind === "install" ? "plugins.installConfirm" : "plugins.removeConfirm", { name: page.name })}</h2>
+        <p>{page.kind === "install" ? t("plugins.trust")
+          : t("plugins.removeDetail")}</p>
       </div>
       <div className="plugin-actions">
-        <button disabled={Boolean(busy)} onClick={() => setPage(undefined)}>Cancel</button>
+        <button disabled={Boolean(busy)} onClick={() => setPage(undefined)}>{t("common.cancel")}</button>
         <button className={page.kind === "remove" ? "plugin-destructive" : "plugin-primary"} disabled={!allowChanges}
-          onClick={() => void confirmChange(page.kind, page.name)}>{page.kind === "install" ? "Install" : "Remove"}</button>
+          onClick={() => void confirmChange(page.kind, page.name)}>{page.kind === "install" ? t("plugins.install") : t("plugins.remove")}</button>
       </div>
     </div>}
     {page?.kind === "npm" && <form className="plugin-detail" onSubmit={(event) => {
       event.preventDefault();
       const name = packageName.trim();
       if (!/^kap-[a-z0-9][a-z0-9._-]*$/.test(name)) {
-        setStatus({ text: "Enter an npm package name starting with kap-.", error: true });
+        setStatus({ text: t("plugins.packageName.invalid"), error: true });
         return;
       }
       openPage({ kind: "install", name });
     }}>
       <div className="settings-card plugin-prompt">
-        <h2>Install from npm</h2>
-        <label className="plugin-field">Package Name
+        <h2>{t("plugins.installNpm")}</h2>
+        <label className="plugin-field">{t("plugins.packageName")}
           <input className="plugin-input" type="text" value={packageName} placeholder="kap-…"
             onChange={(event) => setPackageName(event.currentTarget.value)} spellCheck={false} />
         </label>
       </div>
       <div className="plugin-actions">
-        <button type="button" onClick={() => setPage(undefined)}>Cancel</button>
-        <button className="plugin-primary" type="submit">Continue</button>
+        <button type="button" onClick={() => setPage(undefined)}>{t("common.cancel")}</button>
+        <button className="plugin-primary" type="submit">{t("common.continue")}</button>
       </div>
     </form>}
     {page?.kind === "configure" && <PluginConfiguration name={displayName(page.name)} settings={page.settings}
       onBack={() => setPage(undefined)} onSave={async (json) => {
         await requestPlugin({ action: "save", name: page.name, json });
         setPage(undefined);
-        setStatus({ text: "Plugin configuration saved." });
+        setStatus({ text: t("plugins.configSaved") });
       }} />}
     {page?.kind === "services" && <div className="plugin-detail">
       <header className="plugin-detail-header">
-        <button disabled={Boolean(busy)} onClick={() => setPage(undefined)}>Back to Plugins</button>
-        <h2>Recording Services · {displayName(page.name)}</h2>
+        <button disabled={Boolean(busy)} onClick={() => setPage(undefined)}>{t("plugins.back")}</button>
+        <h2>{t("plugins.recordServicesNamed", { name: displayName(page.name) })}</h2>
       </header>
       <div className="settings-card">
         {installedByName.get(page.name)?.services.map((service) => <label className="option-row" key={service.id}>

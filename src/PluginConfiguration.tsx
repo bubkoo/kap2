@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useText } from "./localization";
 
 type Values = Record<string, unknown>;
 
@@ -21,29 +22,29 @@ function inputText(value: unknown): string {
   return value == null ? "" : JSON.stringify(value);
 }
 
-function readField(field: Field, text: string): unknown {
+function readField(field: Field, text: string, t: ReturnType<typeof useText>): unknown {
   if (["number", "integer", "object", "array"].includes(field.type) && !text.trim()) return undefined;
   if (field.type === "number" || field.type === "integer") {
     const value = Number(text);
     if (field.type === "integer" && !Number.isSafeInteger(value)) {
-      throw new Error(`${field.title} needs a whole number.`);
+      throw new Error(t("plugins.field.integer", { field: field.title }));
     }
-    if (!Number.isFinite(value)) throw new Error(`${field.title} needs a number.`);
+    if (!Number.isFinite(value)) throw new Error(t("plugins.field.number", { field: field.title }));
     return value;
   }
   if (field.type === "object" || field.type === "array") {
     try { return JSON.parse(text); }
-    catch { throw new Error(`${field.title} needs valid JSON.`); }
+    catch { throw new Error(t("plugins.field.json", { field: field.title })); }
   }
   return text;
 }
 
-function readSettings(json: string): Values {
+function readSettings(json: string, t: ReturnType<typeof useText>): Values {
   try {
     const value: unknown = JSON.parse(json);
     if (value && typeof value === "object" && !Array.isArray(value)) return value as Values;
   } catch { /* Use the same message for an invalid value or invalid syntax. */ }
-  throw new Error("Enter a JSON object.");
+  throw new Error(t("plugins.error.jsonObject"));
 }
 
 function colorValue(value: unknown): string {
@@ -58,6 +59,7 @@ export default function PluginConfiguration({ name, settings, onBack, onSave }: 
   onBack: () => void;
   onSave: (json: string) => Promise<void>;
 }) {
+  const t = useText();
   const [values, setValues] = useState(settings.values);
   const [drafts, setDrafts] = useState(() => new Map<string, { field: Field; text: string }>());
   const [groupIndex, setGroupIndex] = useState(0);
@@ -68,11 +70,11 @@ export default function PluginConfiguration({ name, settings, onBack, onSave }: 
   const group = settings.groups[groupIndex];
 
   function collect(): Values {
-    if (editingJSON) return readSettings(json);
+    if (editingJSON) return readSettings(json, t);
     const result = new Map(Object.entries(values));
     for (const { field, text } of drafts.values()) {
       if (text === inputText(values[field.name])) continue;
-      const value = readField(field, text);
+      const value = readField(field, text, t);
       if (value === undefined) result.delete(field.name);
       else result.set(field.name, value);
     }
@@ -114,7 +116,7 @@ export default function PluginConfiguration({ name, settings, onBack, onSave }: 
         const option = field.options?.[Number(event.currentTarget.value)];
         if (option !== undefined) updateField(field, option);
       }}>
-        <option value={-1} disabled>Select…</option>
+        <option value={-1} disabled>{t("common.select")}</option>
         {field.options.map((item, index) => <option key={index} value={index}>{inputText(item) || String(item)}</option>)}
       </select>;
     }
@@ -137,18 +139,18 @@ export default function PluginConfiguration({ name, settings, onBack, onSave }: 
 
   return <div className="plugin-detail">
     <header className="plugin-detail-header">
-      <button type="button" onClick={onBack} disabled={saving}>Back to Plugins</button>
-      <h2>Configure {name}</h2>
+      <button type="button" onClick={onBack} disabled={saving}>{t("plugins.back")}</button>
+      <h2>{t("plugins.configureNamed", { name })}</h2>
     </header>
     <fieldset className="settings-card plugin-fields" disabled={saving}>
       {editingJSON ? <label className="plugin-field">
-        <span>Configuration JSON</span>
-        <textarea aria-label="Configuration JSON" className="plugin-input plugin-json" value={json}
+        <span>{t("plugins.configurationJSON")}</span>
+        <textarea aria-label={t("plugins.configurationJSON")} className="plugin-input plugin-json" value={json}
           onChange={(event) => setJSON(event.currentTarget.value)} spellCheck={false} />
       </label> : <>
         {settings.groups.length > 1 && <label className="plugin-field">
-          <span>Plugin Service</span>
-          <select aria-label="Plugin Service" value={groupIndex} onChange={(event) => setGroupIndex(Number(event.currentTarget.value))}>
+          <span>{t("plugins.service")}</span>
+          <select aria-label={t("plugins.service")} value={groupIndex} onChange={(event) => setGroupIndex(Number(event.currentTarget.value))}>
             {settings.groups.map(({ title }, index) => <option key={index} value={index}>{title}</option>)}
           </select>
         </label>}
@@ -156,7 +158,7 @@ export default function PluginConfiguration({ name, settings, onBack, onSave }: 
         {group?.fields.map((field) => <label key={field.name}
           className={`plugin-field${["boolean", "hexColor"].includes(field.type) && !field.options?.length ? " plugin-field-inline" : ""}`}>
           <span className="option-label">
-            {field.title}{field.required && <span className="plugin-required">Required</span>}
+            {field.title}{field.required && <span className="plugin-required">{t("plugins.required")}</span>}
             {field.description && <small>{field.description}</small>}
           </span>
           {control(field)}
@@ -166,10 +168,10 @@ export default function PluginConfiguration({ name, settings, onBack, onSave }: 
     {error && <p role="alert">{error}</p>}
     <footer className="plugin-actions">
       {settings.groups.length > 0 && <button type="button" onClick={switchMode} disabled={saving}>
-        {editingJSON ? "Show Fields" : "Edit JSON…"}
+        {editingJSON ? t("plugins.showFields") : t("plugins.editJSON")}
       </button>}
       <button type="button" className="plugin-primary" onClick={() => void save()} disabled={saving}>
-        {saving ? "Saving…" : "Save"}
+        {saving ? t("common.saving") : t("common.save")}
       </button>
     </footer>
   </div>;

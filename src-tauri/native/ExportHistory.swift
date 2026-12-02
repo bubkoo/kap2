@@ -10,11 +10,11 @@ final class ExportHistory {
 
         var title: String {
             switch self {
-            case .exporting: "Exporting"
-            case .completed: "Completed"
-            case .canceled: "Canceled"
-            case .failed: "Failed"
-            case .interrupted: "Interrupted"
+            case .exporting: L10n.text("export.status.exporting")
+            case .completed: L10n.text("export.status.completed")
+            case .canceled: L10n.text("export.status.canceled")
+            case .failed: L10n.text("export.status.failed")
+            case .interrupted: L10n.text("export.status.interrupted")
             }
         }
     }
@@ -27,8 +27,11 @@ final class ExportHistory {
         let date: Date
         var status = Status.exporting
         var detail: String?
+        var localizedDetail: L10n.Message?
         var automation: ControlExportOptions?
         var errorCode: String?
+
+        var displayDetail: String? { localizedDetail?.localized ?? detail }
     }
 
     private struct Actions {
@@ -59,11 +62,13 @@ final class ExportHistory {
                 entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: file))
                 for index in entries.indices where entries[index].status == .exporting {
                     entries[index].status = .interrupted
-                    entries[index].detail = "Open the original recording to export it again."
+                    let detail = L10n.Message("history.export.interruptedHelp")
+                    entries[index].detail = detail.english
+                    entries[index].localizedDetail = detail
                 }
             } catch {
                 canPersist = false
-                issue = "Could not read the saved export history. \(error.localizedDescription)"
+                issue = L10n.text("history.export.readError", ["detail": L10n.describe(error)])
             }
         }
     }
@@ -76,10 +81,12 @@ final class ExportHistory {
         persist()
     }
 
-    func finish(_ id: UUID, status: Status, detail: String? = nil, errorCode: String? = nil) {
+    func finish(_ id: UUID, status: Status, detail: String? = nil, errorCode: String? = nil,
+                localizedDetail: L10n.Message? = nil) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[index].status = status
-        entries[index].detail = detail
+        entries[index].detail = localizedDetail?.english ?? detail
+        entries[index].localizedDetail = localizedDetail
         entries[index].errorCode = errorCode
         if status == .completed || actions[id]?.retry == nil { actions[id] = nil }
         persist()
@@ -102,7 +109,7 @@ final class ExportHistory {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(entries).write(to: file, options: .atomic)
             issue = nil
-        } catch { issue = "Could not save export history. \(error.localizedDescription)" }
+        } catch { issue = L10n.text("history.export.saveError", ["detail": L10n.describe(error)]) }
     }
 }
 
@@ -119,18 +126,18 @@ final class ExportHistoryWindow: NSWindowController {
 
         var title: String {
             switch self {
-            case .open: "Open"
-            case .reveal: "Show in Finder"
-            case .copy: "Copy File"
-            case .openOriginal: "Open Original"
-            case .cancel: "Cancel Export"
-            case .retry: "Retry…"
+            case .open: L10n.text("common.open")
+            case .reveal: L10n.text("common.revealInFinder")
+            case .copy: L10n.text("common.copyFile")
+            case .openOriginal: L10n.text("history.export.openOriginal")
+            case .cancel: L10n.text("export.cancel")
+            case .retry: L10n.text("common.retry")
             }
         }
     }
 
     private init() {
-        let window = makeHistoryWindow("Export History")
+        let window = makeHistoryWindow(L10n.text("history.export.title"))
         super.init(window: window)
 
         let windowInset: CGFloat = 14
@@ -195,7 +202,7 @@ final class ExportHistoryWindow: NSWindowController {
         let horizontalInsets = rows.edgeInsets.left + rows.edgeInsets.right
         let entries = history.visibleEntries
         if entries.isEmpty {
-            let empty = NSTextField(labelWithString: "No exports yet. Converted files will appear here.")
+            let empty = NSTextField(labelWithString: L10n.text("history.export.empty"))
             empty.textColor = .secondaryLabelColor
             rows.addArrangedSubview(empty)
         }
@@ -212,7 +219,7 @@ final class ExportHistoryWindow: NSWindowController {
             title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let date = historyTimestamp(entry.date)
             let subtitle = NSTextField(labelWithString:
-                [entry.format.title, entry.status.title, entry.status == .exporting ? entry.detail : nil, date]
+                [entry.format.title, entry.status.title, entry.status == .exporting ? entry.displayDetail : nil, date]
                     .compactMap { $0 }.joined(separator: " · "))
             subtitle.textColor = .secondaryLabelColor
             subtitle.lineBreakMode = .byTruncatingTail
@@ -226,14 +233,14 @@ final class ExportHistoryWindow: NSWindowController {
             var buttons = actions.inline.map { actionButton($0, for: entry) }
             if !actions.more.isEmpty {
                 let options = NSButton(title: "", target: self, action: #selector(showActions(_:)))
-                options.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "More Actions")
+                options.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: L10n.text("common.moreActions"))
                 options.imagePosition = .imageOnly
                 options.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
                 options.controlSize = .small
                 options.setContentCompressionResistancePriority(.required, for: .horizontal)
                 options.widthAnchor.constraint(equalToConstant: Self.iconActionWidth).isActive = true
-                options.toolTip = "More Actions"
-                options.setAccessibilityLabel("More actions for \(entry.output.lastPathComponent)")
+                options.toolTip = L10n.text("common.moreActions")
+                options.setAccessibilityLabel(L10n.text("history.export.moreFor", ["filename": entry.output.lastPathComponent]))
                 buttons.append(options)
             }
             let controls = NSStackView(views: buttons)
@@ -250,7 +257,7 @@ final class ExportHistoryWindow: NSWindowController {
             row.setCustomSpacing(24, after: details)
             row.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
             row.style(cornerRadius: 14)
-            row.toolTip = entry.detail
+            row.toolTip = entry.displayDetail
             rows.addArrangedSubview(row)
             NSLayoutConstraint.activate([
                 row.widthAnchor.constraint(equalTo: rows.widthAnchor, constant: -horizontalInsets),
@@ -288,7 +295,7 @@ final class ExportHistoryWindow: NSWindowController {
         button.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
         button.tag = action.rawValue
         button.toolTip = action.title
-        button.setAccessibilityLabel("\(action.title) \(entry.output.lastPathComponent)")
+        button.setAccessibilityLabel(L10n.text("history.export.actionFor", ["action": action.title, "filename": entry.output.lastPathComponent]))
         return button
     }
 
@@ -327,7 +334,7 @@ final class ExportHistoryWindow: NSWindowController {
         let actions = availableActions(for: entry, hasOutput: outputAvailable(entry))
         guard actions.inline.contains(action) || actions.more.contains(action) else {
             reload()
-            status.stringValue = "This action is no longer available."
+            status.stringValue = L10n.text("history.export.actionUnavailable")
             status.isHidden = false
             return
         }

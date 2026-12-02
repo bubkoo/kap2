@@ -70,6 +70,7 @@ struct RecoveryRecording: Codable, Identifiable, Sendable {
     var phase = Phase.starting
     var parts: [Part] = []
     var issue: String?
+    private(set) var localizedIssues: [L10n.Message]?
     var attempt: Attempt?
     var output: Output?
     var addedToHistory: Bool?
@@ -83,19 +84,29 @@ struct RecoveryRecording: Codable, Identifiable, Sendable {
     var unfinishedCount: Int { parts.count - completedCount }
     var hasRecoveryCandidates: Bool { parts.contains(where: \.isRecoveryCandidate) }
     var needsAttention: Bool { phase != .saved || unfinishedCount > 0 || issue != nil }
+    var displayIssue: String? { localizedIssues?.map(\.localized).joined(separator: "\n") ?? issue }
+
+    var issueMessages: [L10n.Message] {
+        localizedIssues ?? issue.map { [.init("common.verbatim", ["detail": $0])] } ?? []
+    }
+
+    mutating func setIssues(_ messages: [L10n.Message]) {
+        localizedIssues = messages.isEmpty ? nil : messages
+        issue = localizedIssues?.map(\.english).joined(separator: "\n")
+    }
 }
 
-enum RecoveryError: LocalizedError {
+enum RecoveryError: Kap2DisplayError {
     case unavailable, noCompletedParts, busy, inUse, changedSource, outputExists, pluginCleanupPending
-    var errorDescription: String? {
+    var localizationKey: String {
         switch self {
-        case .unavailable: "A segment is missing, empty or unreadable. Its files have been kept."
-        case .noCompletedParts: "No playable recording data could be recovered. The source files are still available."
-        case .busy: "Wait for the current recording or save to finish before recovering."
-        case .inUse: "This recording is in use by another Kap2 process."
-        case .changedSource: "A source segment changed during recovery. No video was published; please try again after recording has stopped."
-        case .outputExists: "A file already exists at this location. Choose Save As… to preserve it."
-        case .pluginCleanupPending: "A recording plugin still needs cleanup."
+        case .unavailable: "recovery.error.unavailable"
+        case .noCompletedParts: "recovery.error.noPlayable"
+        case .busy: "recovery.error.busy"
+        case .inUse: "recovery.error.inUse"
+        case .changedSource: "recovery.error.changedSource"
+        case .outputExists: "recovery.error.outputExists"
+        case .pluginCleanupPending: "recovery.error.pluginCleanup"
         }
     }
 }
@@ -234,8 +245,8 @@ final class RecordingRecovery {
         }
     }
 
-    func setPhase(_ id: UUID, _ phase: RecoveryRecording.Phase, issue: String? = nil) throws {
-        try update(id) { $0.phase = phase; $0.issue = issue }
+    func setPhase(_ id: UUID, _ phase: RecoveryRecording.Phase, issues: [L10n.Message] = []) throws {
+        try update(id) { $0.phase = phase; $0.setIssues(issues) }
     }
 
     func setPluginState(_ id: UUID, service: String, data: Data?) throws {
@@ -257,15 +268,18 @@ final class RecordingRecovery {
         try update(id) { $0.captureFrameRate = frameRate }
     }
 
-    func report(_ id: UUID, _ message: String, automationCode: String? = nil) {
+    func report(_ id: UUID, _ issues: [L10n.Message], automationCode: String? = nil) {
         do {
             try update(id) {
                 $0.phase = .failed
-                $0.issue = message
+                $0.setIssues(issues)
                 $0.automationFailureCode = automationCode
             }
         }
-        catch { loadIssues.append("Could not update the recovery log. \(error.localizedDescription)"); notify() }
+        catch {
+            loadIssues.append(L10n.text("recovery.log.updateError", ["detail": L10n.describe(error)]))
+            notify()
+        }
     }
 
     func acknowledgeHistory(_ id: UUID, assetID: UUID? = nil) throws {
@@ -296,7 +310,7 @@ final class RecordingRecovery {
         let stagingFolder = target.deletingLastPathComponent().appending(path: ".Kap2-save-\(attemptID)", directoryHint: .isDirectory)
         let staging = stagingFolder.appending(path: "recording.mp4")
         let attempt = RecoveryRecording.Attempt(id: attemptID, destination: target, staging: staging)
-        try update(id) { $0.phase = .saving; $0.issue = nil; $0.attempt = attempt }
+        try update(id) { $0.phase = .saving; $0.setIssues([]); $0.attempt = attempt }
         lastAdvance[id] = .now
         let task = Task {
             var result: Result<URL, any Error> = .failure(RecoveryError.unavailable)
@@ -328,7 +342,7 @@ final class RecordingRecovery {
                 if FileManager.default.fileExists(atPath: target.path) { throw RecoveryError.outputExists }
                 let snapshot = try await Self.inspect(record, in: folder(id))
                 try Task.checkCancellation()
-                try update(id) { $0.issue = snapshot.notes.isEmpty ? nil : snapshot.notes.joined(separator: "\n") }
+                try update(id) { $0.setIssues(snapshot.notes) }
                 try FileManager.default.createDirectory(at: stagingFolder, withIntermediateDirectories: false,
                                                         attributes: [.posixPermissions: 0o700])
                 ownsStaging = true
@@ -362,7 +376,7 @@ final class RecordingRecovery {
                 catch {
                     // Publication already succeeded. Keep the originals and let startup reconcile
                     // the durable pre-publication stamp instead of exporting a second copy.
-                    loadIssues.append("Video saved, but the recovery log could not be updated. Original segments are kept. \(error.localizedDescription)")
+                    loadIssues.append(L10n.text("recovery.log.savedUpdateError", ["detail": L10n.describe(error)]))
                     onAttention?()
                 }
                 result = .success(target)
@@ -370,9 +384,9 @@ final class RecordingRecovery {
                 // Sources stay in the recovery folder. This attempt's staging folder
                 // can be removed only after the worker has returned.
                 let message = error is CancellationError || Task.isCancelled
-                    ? "Save canceled. Original segments are kept. You can retry when ready."
-                    : "Save failed. Original segments are kept. \(error.localizedDescription)"
-                report(id, message)
+                    ? L10n.Message("recovery.saveCanceled")
+                    : L10n.Message("recovery.saveFailed", error: error)
+                report(id, [message])
                 result = .failure(error)
             }
         }
@@ -458,18 +472,19 @@ final class RecordingRecovery {
                     defer { lease.release() }
                     let record = try reconcile(read(from: folder))
                     if record.phase != .saved && record.phase != .failed && record.phase != .interrupted {
-                        try setPhase(record.id, .interrupted,
-                                     issue: record.hasRecoveryCandidates
-                                         ? "Recording was interrupted. Recover the playable segments below."
-                                         : "No recoverable segments were found. The source files are still available.")
+                        try setPhase(record.id, .interrupted, issues: [
+                            .init(record.hasRecoveryCandidates ? "recovery.resumeAvailable" : "recovery.resumeUnavailable")
+                        ])
                     }
                 } catch RecoveryError.inUse {
                     continue
                 } catch {
-                    loadIssues.append("Could not read \(folder.lastPathComponent). Its recovery files have been preserved. \(error.localizedDescription)")
+                    loadIssues.append(L10n.text("recovery.log.readSessionError", [
+                        "name": folder.lastPathComponent, "detail": L10n.describe(error)
+                    ]))
                 }
             }
-        } catch { loadIssues.append("Could not load recording recovery. \(error.localizedDescription)") }
+        } catch { loadIssues.append(L10n.text("recovery.log.loadError", ["detail": L10n.describe(error)])) }
     }
 
     private func notify() {
@@ -481,7 +496,7 @@ final class RecordingRecovery {
         var urls: [URL] = []
         var names: [String] = []
         var stamps: [RecoveryFileStamp] = []
-        var notes: [String] = []
+        var notes: [L10n.Message] = []
         var includesFragments = false
     }
 
@@ -490,7 +505,7 @@ final class RecordingRecovery {
         for part in record.parts {
             try Task.checkCancellation()
             guard part.isRecoveryCandidate else {
-                result.notes.append("\(part.name) was kept separately because recording was interrupted.")
+                result.notes.append(.init("recovery.part.kept", ["name": part.name]))
                 continue
             }
             let url = part.readableURL(in: folder)
@@ -517,10 +532,10 @@ final class RecordingRecovery {
                 result.stamps.append(stamp)
                 if !part.finished {
                     result.includesFragments = true
-                    result.notes.append("Recovered playable fragments from \(part.name). The source file was kept.")
+                    result.notes.append(.init("recovery.part.fragments", ["name": part.name]))
                 }
             } catch is CancellationError { throw CancellationError() }
-            catch { result.notes.append("\(part.name) could not be read and was kept unchanged.") }
+            catch { result.notes.append(.init("recovery.part.unreadable", ["name": part.name])) }
         }
         guard !result.urls.isEmpty else { throw RecoveryError.noCompletedParts }
         return result

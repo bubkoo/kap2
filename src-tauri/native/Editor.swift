@@ -33,7 +33,7 @@ final class Editor: NSWindowController {
     private let heightField = NSTextField()
     private let scalePicker = NSPopUpButton()
     private let fpsField = NSTextField()
-    private let loopExport = NSButton(checkboxWithTitle: "Loop", target: nil, action: nil)
+    private let loopExport = NSButton(checkboxWithTitle: L10n.text("export.loop"), target: nil, action: nil)
     private var loopOverride: Bool?
     private let scales = [100, 75, 50, 33, 25, 20, 10]
     private var exportScale = 1.0
@@ -47,7 +47,7 @@ final class Editor: NSWindowController {
     private weak var editorInfo: NSStackView?
     private let resultView = ExportResultView(frame: .zero)
     private let editorNotice = NSTextField(wrappingLabelWithString: "")
-    private let gifEstimate = NSTextField(labelWithString: "Loading…")
+    private let gifEstimate = NSTextField(labelWithString: L10n.text("common.loading"))
     private var estimateTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
     private var activeHistoryExport: UUID?
@@ -93,7 +93,7 @@ final class Editor: NSWindowController {
             backing: .buffered, defer: false
         )
         super.init(window: window)
-        window.configureChrome(title: "Editor")
+        window.configureChrome(title: L10n.text("editor.title"))
         window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
         window.acceptsMouseMovedEvents = true
@@ -105,7 +105,7 @@ final class Editor: NSWindowController {
         mute.target = self
         mute.action = #selector(toggleMute)
         loopPlayback.setButtonType(.pushOnPushOff)
-        updateControl(loopPlayback, symbol: "repeat", title: "Loop Playback")
+        updateControl(loopPlayback, symbol: "repeat", title: L10n.text("editor.loopPlayback"))
         loopPlayback.state = AppOptions.shared.loopPlayback ? .on : .off
         loopPlayback.target = self
         loopPlayback.action = #selector(playbackLoopChanged)
@@ -130,16 +130,16 @@ final class Editor: NSWindowController {
         playbackRow.isHidden = true
 
         formatPicker.addItems(withTitles: VideoExport.allCases.map(\.title))
-        formatPicker.setAccessibilityLabel("Export Format")
+        formatPicker.setAccessibilityLabel(L10n.text("export.format"))
         formatPicker.target = self
         formatPicker.action = #selector(formatChanged)
-        destinationPicker.setAccessibilityLabel("Export Destination")
+        destinationPicker.setAccessibilityLabel(L10n.text("export.destination"))
         destinationPicker.target = self
         destinationPicker.action = #selector(destinationChanged)
         editPluginButton.target = self
         editPluginButton.action = #selector(showEditPlugins)
-        updateControl(editPluginButton, symbol: "plus", title: "Add Edit Plugin")
-        exportButton.title = "Convert"
+        updateControl(editPluginButton, symbol: "plus", title: L10n.text("plugins.edit.add"))
+        exportButton.title = L10n.text("export.convert")
         exportButton.bezelStyle = .rounded
         exportButton.keyEquivalent = ""
         exportButton.target = self
@@ -156,7 +156,7 @@ final class Editor: NSWindowController {
         editorNotice.textColor = .secondaryLabelColor
 
         for (field, label, width) in [
-            (widthField, "Export Width", 58.0), (heightField, "Export Height", 58.0), (fpsField, "Export Frame Rate", 40.0)
+            (widthField, L10n.text("export.width"), 58.0), (heightField, L10n.text("export.height"), 58.0), (fpsField, L10n.text("export.frameRate"), 40.0)
         ] {
             field.setAccessibilityLabel(label)
             field.controlSize = .small
@@ -167,7 +167,7 @@ final class Editor: NSWindowController {
             field.action = #selector(exportNumberChanged(_:))
             field.widthAnchor.constraint(equalToConstant: width).isActive = true
         }
-        scalePicker.setAccessibilityLabel("Export Scale")
+        scalePicker.setAccessibilityLabel(L10n.text("export.scale"))
         scalePicker.target = self
         scalePicker.action = #selector(scaleChanged)
         loopExport.state = .on
@@ -175,7 +175,7 @@ final class Editor: NSWindowController {
         loopExport.target = self
         loopExport.action = #selector(loopChanged)
         let sizeOptions = NSStackView(views: [
-            NSTextField(labelWithString: "Size"), widthField, NSTextField(labelWithString: "×"), heightField,
+            NSTextField(labelWithString: L10n.text("common.size")), widthField, NSTextField(labelWithString: "×"), heightField,
             scalePicker, NSTextField(labelWithString: "FPS"), fpsField, loopExport
         ])
         sizeOptions.alignment = .centerY
@@ -313,8 +313,8 @@ final class Editor: NSWindowController {
             entry = try library.register(url)
         } catch {
             let alert = NSAlert()
-            alert.messageText = "Could not open video"
-            alert.informativeText = error.localizedDescription
+            alert.messageText = L10n.text("editor.openError")
+            alert.informativeText = L10n.describe(error)
             alert.runModal()
             return
         }
@@ -341,7 +341,7 @@ final class Editor: NSWindowController {
         wantsPlayback = true
         reachedPlaybackEnd = false
         hasAudio = false
-        gifEstimate.stringValue = "Loading…"
+        gifEstimate.stringValue = L10n.text("common.loading")
         videoSize = .zero
         preview.sourceSize = .zero
         duration = 0
@@ -354,7 +354,7 @@ final class Editor: NSWindowController {
         refreshExportActions()
         timeline.reset(duration: 0)
         setPosition(0)
-        selection.stringValue = "Loading…"
+        selection.stringValue = L10n.text("common.loading")
         updatePlaybackButton()
         updateMuteButton()
         NSApp.setActivationPolicy(.regular)
@@ -366,7 +366,7 @@ final class Editor: NSWindowController {
             do {
                 let length = try await asset.load(.duration).seconds
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-                    if player.currentItem === item { selection.stringValue = "Could not load the video track" }
+                    if player.currentItem === item { selection.stringValue = L10n.text("editor.loadTrackError") }
                     return
                 }
                 let geometry = try await VideoGeometry.load(track)
@@ -374,7 +374,7 @@ final class Editor: NSWindowController {
                 let hasAudio = (try? await asset.loadTracks(withMediaType: .audio).isEmpty) == false
                 guard player.currentItem === item else { return }
                 guard length.isFinite, length > 0 else {
-                    selection.stringValue = "Invalid video duration"
+                    selection.stringValue = L10n.text("editor.invalidDuration")
                     return
                 }
                 videoSize = geometry.size
@@ -414,7 +414,7 @@ final class Editor: NSWindowController {
                 onReady?()
             } catch {
                 if player.currentItem === item {
-                    selection.stringValue = "Could not load video"
+                    selection.stringValue = L10n.text("editor.loadError")
                 }
             }
         }
@@ -501,7 +501,7 @@ final class Editor: NSWindowController {
         guard !restoring, selectedFormat == .gif, let source, duration > 0, window?.isVisible == true else { return }
         let range = CMTimeRange(start: time(timeline.start), end: time(timeline.end))
         let settings = gifSettings
-        gifEstimate.stringValue = "Estimating GIF size…"
+        gifEstimate.stringValue = L10n.text("export.gifEstimating")
         let debounceUntil = ContinuousClock.now.advanced(by: .milliseconds(240))
         estimateTask = Task { [weak self] in
             await previous?.value
@@ -512,10 +512,10 @@ final class Editor: NSWindowController {
                 let bytes = try await VideoExport.estimateGIF(source: source, range: range, settings: settings)
                 try Task.checkCancellation()
                 let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-                self?.gifEstimate.stringValue = "GIF ≈ \(formatted)"
+                self?.gifEstimate.stringValue = L10n.text("export.gifEstimate", ["size": formatted])
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.gifEstimate.stringValue = "Estimate unavailable. Adjust the GIF settings to try again."
+                self?.gifEstimate.stringValue = L10n.text("export.gifEstimateUnavailable")
             }
         }
     }
@@ -535,7 +535,7 @@ final class Editor: NSWindowController {
         let services = KapPlugins.shared.services(.share).filter { $0.formats.contains(selectedFormat) }
         destinations = [.disk, .clipboard, .application] + services.map { .plugin($0.id) }
         destinationPicker.removeAllItems()
-        for title in ["Save to Disk", "Copy to Clipboard", "Open With…"] + services.map(\.title) {
+        for title in [L10n.text("export.disk"), L10n.text("export.clipboard"), L10n.text("export.openWith")] + services.map(\.title) {
             destinationPicker.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
         }
         destinationPicker.selectItem(at: destinations.firstIndex { $0.key == key } ?? 0)
@@ -568,12 +568,12 @@ final class Editor: NSWindowController {
         let service = KapPlugins.shared.service(editPlugin, kind: .edit)
         editPlugin = service?.id
         updateControl(editPluginButton, symbol: service == nil ? "plus" : "wand.and.stars",
-                      title: service.map { "Edit Plugin: " + $0.title } ?? "Add Edit Plugin")
+                      title: service.map { L10n.text("plugins.edit.selected", ["name": $0.title]) } ?? L10n.text("plugins.edit.add"))
     }
 
     @objc private func showEditPlugins() {
         let menu = NSMenu()
-        let none = NSMenuItem(title: "None", action: #selector(pickEditPlugin(_:)), keyEquivalent: "")
+        let none = NSMenuItem(title: L10n.text("plugins.edit.none"), action: #selector(pickEditPlugin(_:)), keyEquivalent: "")
         none.target = self
         none.state = editPlugin == nil ? .on : .off
         menu.addItem(none)
@@ -585,7 +585,7 @@ final class Editor: NSWindowController {
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        let manage = NSMenuItem(title: "Manage Plugins…", action: #selector(managePlugins), keyEquivalent: "")
+        let manage = NSMenuItem(title: L10n.text("plugins.manage"), action: #selector(managePlugins), keyEquivalent: "")
         manage.target = self
         menu.addItem(manage)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: editPluginButton.bounds.minY), in: editPluginButton)
@@ -626,7 +626,7 @@ final class Editor: NSWindowController {
         exportButton.isEnabled = canExport
         loopExport.isHidden = !selectedFormat.isAnimatedImage
         gifEstimate.isHidden = selectedFormat != .gif
-        editorNotice.stringValue = library.lastError ?? (exportTask != nil && resultView.isHidden ? "Finishing the previous export…" : "")
+        editorNotice.stringValue = library.lastError ?? (exportTask != nil && resultView.isHidden ? L10n.text("export.finishingPrevious") : "")
         editorNotice.isHidden = editorNotice.stringValue.isEmpty
         editorInfo?.isHidden = gifEstimate.isHidden && editorNotice.isHidden
     }
@@ -639,8 +639,8 @@ final class Editor: NSWindowController {
         let cachedFile = cacheDirectory.appending(path: filename)
         if request.destination == .application {
             let panel = NSOpenPanel()
-            panel.title = "Open Export With"
-            panel.prompt = "Choose"
+            panel.title = L10n.text("export.openWithTitle")
+            panel.prompt = L10n.text("common.choosePlain")
             panel.directoryURL = URL(filePath: "/Applications")
             panel.allowedContentTypes = [.applicationBundle]
             panel.allowsMultipleSelection = false
@@ -750,36 +750,36 @@ final class Editor: NSWindowController {
                     let asset = AVURLAsset(url: edited)
                     let length = try await asset.load(.duration)
                     guard length.seconds.isFinite, length.seconds > 0 else {
-                        throw KapPluginError("\(service.title) did not produce a playable MP4 file.")
+                        throw KapPluginError(L10n.text("plugins.edit.invalidOutput", ["name": service.title]))
                     }
                     range = CMTimeRange(start: .zero, duration: length)
                 } else if request.editPlugin != nil {
-                    throw KapPluginError("The selected edit plugin is unavailable.")
+                    throw KapPluginError(L10n.text("plugins.edit.unavailable"))
                 }
                 try await request.format.write(source: source, destination: destination, range: range,
                                                 gifSettings: GIFSettings(lossy: request.lossyGIF),
                                                 muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
                 try Task.checkCancellation()
-                var status: String?
+                var status: L10n.Message?
                 switch request.destination {
                 case .disk: break
                 case .clipboard:
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     guard pasteboard.writeObjects([destination as NSURL]) else {
-                        throw KapPluginError("Could not copy the exported file.")
+                        throw KapPluginError(L10n.text("export.copyFailed"))
                     }
-                    status = "Copied to Clipboard"
+                    status = .init("export.copiedToClipboard")
                 case .application:
                     if let application {
                         let configuration = NSWorkspace.OpenConfiguration()
                         _ = try await NSWorkspace.shared.open([destination], withApplicationAt: application,
                                                                configuration: configuration)
-                        status = "Opened in \(application.deletingPathExtension().lastPathComponent)"
+                        status = .init("export.openedIn", ["name": application.deletingPathExtension().lastPathComponent])
                     }
                 case .plugin(let id):
                     guard let service = KapPlugins.shared.service(id, kind: .share) else {
-                        throw KapPluginError("The selected share plugin is unavailable.")
+                        throw KapPluginError(L10n.text("plugins.share.unavailable"))
                     }
                     let exportSource = source
                     let exportRange = range
@@ -802,18 +802,18 @@ final class Editor: NSWindowController {
                         alternatives[alternate] = converted
                         return try await converted.value
                     }
-                    status = "Completed · \(service.title)"
+                    status = .init("export.pluginCompleted", ["name": service.title])
                 }
                 try Task.checkCancellation()
                 completed = true
-                history.finish(historyID, status: .completed, detail: status)
-                if !resultView.isHidden { resultView.show(destination, format: request.format, status: status) }
+                history.finish(historyID, status: .completed, localizedDetail: status)
+                if !resultView.isHidden { resultView.show(destination, format: request.format, status: status?.localized) }
             } catch {
                 let canceled = Task.isCancelled || error is CancellationError
                 history.finish(historyID, status: canceled ? .canceled : .failed,
-                               detail: canceled ? nil : error.localizedDescription)
+                               localizedDetail: canceled ? nil : .init("common.verbatim", error: error))
                 if !resultView.isHidden {
-                    resultView.fail(canceled ? "Export canceled" : "Export failed. \(error.localizedDescription)")
+                    resultView.fail(canceled ? L10n.text("export.canceled") : L10n.text("export.failed", ["detail": L10n.describe(error)]))
                 }
             }
         }
@@ -934,7 +934,7 @@ final class Editor: NSWindowController {
 
     private func updatePlaybackButton() {
         updateControl(playback, symbol: player.rate != 0 ? "pause.fill" : "play.fill",
-                      title: player.rate != 0 ? "Pause" : "Play Selection")
+                      title: player.rate != 0 ? L10n.text("editor.pause") : L10n.text("editor.playSelection"))
         playback.isEnabled = duration > 0
     }
 
@@ -981,8 +981,8 @@ final class Editor: NSWindowController {
     private func updateMuteButton() {
         player.isMuted = muteAudio || selectedFormat.isAnimatedImage
         let quiet = !hasAudio || player.isMuted
-        let title = selectedFormat.isAnimatedImage ? "\(selectedFormat.title) Has No Audio"
-            : !hasAudio ? "No Audio" : quiet ? "Unmute Audio" : "Mute Audio"
+        let title = selectedFormat.isAnimatedImage ? L10n.text("editor.formatNoAudio", ["format": selectedFormat.title])
+            : !hasAudio ? L10n.text("editor.noAudio") : quiet ? L10n.text("editor.unmute") : L10n.text("editor.mute")
         updateControl(mute, symbol: quiet ? "speaker.slash" : "speaker.wave.2", title: title)
         mute.isEnabled = hasAudio && !selectedFormat.isAnimatedImage
     }
@@ -1219,7 +1219,7 @@ private final class EditorExportToolbar: Kap2SurfaceStack {
         style(cornerRadius: 0, showsBorder: false)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        sizeButton.title = "Size & FPS…"
+        sizeButton.title = L10n.text("editor.sizeOptions")
         sizeButton.controlSize = .small
         sizeButton.target = self
         sizeButton.action = #selector(showOptions)
@@ -1318,8 +1318,8 @@ private final class EditorTimeline: NSView {
         draggedPart = nil
         setAccessibilityElement(true)
         setAccessibilityRole(.slider)
-        setAccessibilityLabel("Playback and trim timeline")
-        setAccessibilityHelp("Use Left and Right to seek. Hold Option to adjust the start, or Shift to adjust the end.")
+        setAccessibilityLabel(L10n.text("editor.trimTimeline"))
+        setAccessibilityHelp(L10n.text("editor.trimHelp"))
     }
 
     override func accessibilityValue() -> Any? { position }

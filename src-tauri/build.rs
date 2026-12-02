@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=TOOLCHAINS");
     let sources = [
+        "native/Localization.swift",
         "native/Appearance.swift",
         "native/AppOptions.swift",
         "native/WindowTitle.swift",

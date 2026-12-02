@@ -139,7 +139,7 @@ final class KapPlugins {
         let request = URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData, timeoutInterval: 20)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw KapPluginError("The npm plugin catalog is unavailable. Try Refresh again.")
+            throw KapPluginError(L10n.text("plugins.error.catalog"))
         }
         let results = try JSONDecoder().decode(RegistrySearch.self, from: data)
         let packages = results.objects.map(\.package).filter { Self.isRegistryName($0.name) }
@@ -161,7 +161,7 @@ final class KapPlugins {
         let url = directory.appending(path: "plugins.json")
         if FileManager.default.fileExists(atPath: url.path) {
             do { catalog = try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url)) }
-            catch { loadError = "Could not load installed plugins. \(error.localizedDescription)" }
+            catch { loadError = L10n.text("plugins.error.readInstalled", ["detail": L10n.describe(error)]) }
         }
     }
 
@@ -186,10 +186,10 @@ final class KapPlugins {
 
     func install(npmName name: String) async throws {
         guard Self.isRegistryName(name) else {
-            throw KapPluginError("Enter an npm package name starting with kap-.")
+            throw KapPluginError(L10n.text("plugins.packageName.invalid"))
         }
         guard let npm = ExternalTool.executable("npm") else {
-            throw KapPluginError("Installing npm packages requires Node.js and npm.")
+            throw KapPluginError(L10n.text("plugins.error.npmRequired"))
         }
         try await install { workspace in
             _ = try await ExternalTool.run(npm, arguments: [
@@ -214,7 +214,7 @@ final class KapPlugins {
         let root = try await prepare(workspace)
         let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: root.appending(path: "package.json"))) as? [String: Any]
         if let name = manifest?["name"] as? String, packages.contains(where: { $0.name == name }) {
-            throw KapPluginError("\(name) is already installed.")
+            throw KapPluginError(L10n.text("plugins.error.alreadyInstalled", ["name": name]))
         }
         let result = try await host.call("install", fields: fields(root: root, id: id))
         let metadata = try JSONDecoder().decode(Manifest.self, from: JSONSerialization.data(withJSONObject: result))
@@ -278,7 +278,7 @@ final class KapPlugins {
         let outputValues = try? output.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard outputValues?.isRegularFile == true, outputValues?.isSymbolicLink != true,
               (outputValues?.fileSize ?? 0) > 0 else {
-            throw KapPluginError("\(service.title) did not produce an MP4 file.")
+            throw KapPluginError(L10n.text("plugins.error.noMP4", ["name": service.title]))
         }
     }
 
@@ -329,7 +329,7 @@ final class KapPlugins {
 
     private func fields(for service: KapPluginService) throws -> [String: Any] {
         guard let package = packages.first(where: { $0.id == service.packageID }) else {
-            throw KapPluginError("The plugin is no longer installed.")
+            throw KapPluginError(L10n.text("plugins.error.notInstalled"))
         }
         var payload = fields(root: package.root, id: package.id)
         payload["kind"] = service.descriptor.kind.rawValue
@@ -393,7 +393,7 @@ final class KapPluginHost {
             try await withCheckedThrowingContinuation { continuation in
                 let timer = Task { [weak self] in
                     do { try await Task.sleep(for: timeout) } catch { return }
-                    self?.cancel(id, with: KapPluginError("The plugin took too long to respond."))
+                    self?.cancel(id, with: KapPluginError(L10n.text("plugins.error.timeout")))
                 }
                 requests[id] = Request(continuation: continuation, progress: progress, fileFor: fileFor, timer: timer)
                 do { try send(message) }
@@ -416,10 +416,10 @@ final class KapPluginHost {
         guard let script = script ?? Bundle.main.url(forResource: "kap-plugin-host", withExtension: "cjs")
                 ?? Bundle.main.resourceURL?.appending(path: "resources/kap-plugin-host.cjs"),
               FileManager.default.isReadableFile(atPath: script.path) else {
-            throw KapPluginError("The Kap plugin host is missing from this build.")
+            throw KapPluginError(L10n.text("plugins.error.hostMissing"))
         }
         guard let node = ExternalTool.executable("node") else {
-            throw KapPluginError("Kap plugins require Node.js 20 or later.")
+            throw KapPluginError(L10n.text("plugins.error.nodeRequired"))
         }
 
         let entry = try stageHost(script)
@@ -433,7 +433,11 @@ final class KapPluginHost {
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
-        process.environment = ExternalTool.environment()
+        var environment = ExternalTool.environment()
+        if let messages = try? JSONEncoder().encode(L10n.pluginHostMessages) {
+            environment["KAP2_PLUGIN_MESSAGES"] = String(decoding: messages, as: UTF8.self)
+        }
+        process.environment = environment
         let generation = UUID()
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let bytes = handle.availableData
@@ -486,19 +490,19 @@ final class KapPluginHost {
                 Task {
                     var reply = ["op": "fileReply", "id": key, "token": token]
                     do { reply["path"] = try await provide(format).path }
-                    catch { reply["error"] = error.localizedDescription }
+                    catch { reply["error"] = L10n.describe(error) }
                     if requests[id] != nil { try? send(reply) }
                 }
             } else if response["ok"] as? Bool == true {
                 finish(id, with: .success(line))
             } else {
-                finish(id, with: .failure(KapPluginError(response["error"] as? String ?? "The plugin action failed.")))
+                finish(id, with: .failure(KapPluginError(response["error"] as? String ?? L10n.text("plugins.error.actionFailed"))))
             }
         }
     }
 
     private func send(_ message: [String: Any]) throws {
-        guard let input else { throw KapPluginError("The plugin host is closed.") }
+        guard let input else { throw KapPluginError(L10n.text("plugins.error.hostClosed")) }
         var line = try JSONSerialization.data(withJSONObject: message)
         line.append(10)
         try input.write(contentsOf: line)
@@ -527,7 +531,7 @@ final class KapPluginHost {
         process = nil
         buffer.removeAll()
         for id in Array(requests.keys) {
-            finish(id, with: .failure(KapPluginError("The plugin host closed unexpectedly.")))
+            finish(id, with: .failure(KapPluginError(L10n.text("plugins.error.hostExited"))))
         }
     }
 }

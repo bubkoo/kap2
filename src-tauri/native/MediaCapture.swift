@@ -148,20 +148,20 @@ final class MediaCapture: NSObject, AVCaptureFileOutputRecordingDelegate, @unche
     }
 }
 
-enum MediaCaptureError: LocalizedError {
+enum MediaCaptureError: Kap2DisplayError {
     case videoUnavailable(MediaCaptureMode), videoDisconnected(MediaCaptureMode)
     case microphoneUnavailable, couldNotStart, noVideo, microphoneDisconnected
 
-    var errorDescription: String? {
+    var localizationKey: String {
         switch self {
-        case .videoUnavailable(.camera): "The selected camera is unavailable. Choose an available camera and try again."
-        case .videoUnavailable(.device): "The selected device is unavailable. Connect and unlock it with a USB cable and try again."
-        case .microphoneUnavailable: "The selected microphone is unavailable. Choose another microphone and try again."
-        case .couldNotStart: "Kap2 could not start the selected recording inputs."
-        case .noVideo: "The selected input did not produce a usable recording."
-        case .videoDisconnected(.camera): "The camera disconnected during recording."
-        case .videoDisconnected(.device): "The USB device disconnected during recording. Reconnect it before starting a new recording."
-        case .microphoneDisconnected: "The microphone disconnected during recording."
+        case .videoUnavailable(.camera): "recording.error.cameraUnavailable"
+        case .videoUnavailable(.device): "recording.error.deviceUnavailable"
+        case .microphoneUnavailable: "recording.error.micUnavailable"
+        case .couldNotStart: "recording.error.inputs"
+        case .noVideo: "recording.error.noInputVideo"
+        case .videoDisconnected(.camera): "recording.error.cameraDisconnected"
+        case .videoDisconnected(.device): "recording.error.deviceDisconnected"
+        case .microphoneDisconnected: "recording.error.micDisconnected"
         }
     }
 }

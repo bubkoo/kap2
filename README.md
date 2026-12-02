@@ -102,6 +102,12 @@ Install a local build in `/Applications/Kap2.app` with `bash scripts/install-loc
 
 The installer uses ad hoc signing by default. Set `APPLE_SIGNING_IDENTITY` to a valid signing identity in your Keychain to use it for local builds. macOS may request Screen Recording permission again after a signing requirement change.
 
+## Language
+
+Kap2 supports English and Simplified Chinese. It follows your Mac's preferred languages by default. To use a different language for Kap2, select it in System Settings under General → Language & Region → Applications, then reopen Kap2.
+
+Translations live in the shared JSON catalogs under `src/locales`. The build prepares macOS language resources from the same catalogs. Run `npm run check:localization` to verify translation keys and placeholders.
+
 ## Validation
 
 The macOS workflow builds an Apple Silicon installer and runs the media and history regressions on macOS 15. To build and verify a local preview installer, run `npm ci` and `bash scripts/package-macos.sh preview`. The DMG is in `src-tauri/target/release/bundle/dmg`.
@@ -118,8 +124,10 @@ python3 scripts/verify-recording-join.py
 The history store regression covers per-video restoration, file identity, moved/replaced/missing files and corrupt-state preservation:
 
 ```sh
+test_dir=$(mktemp -d)
+node scripts/localizations.mjs --output "$test_dir"
 xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
-  src-tauri/native/RecordingLibrary.swift scripts/verify-history.swift \
-  -o /tmp/kap2-verify-history
-/tmp/kap2-verify-history
+  src-tauri/native/{Localization,RecordingLibrary}.swift scripts/verify-history.swift \
+  -o "$test_dir/verify-history"
+"$test_dir/verify-history"
 ```

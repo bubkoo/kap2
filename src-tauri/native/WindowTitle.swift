@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 func kap2ConfigurePreferencesTitlebar(_ pointer: UnsafeMutableRawPointer) {
     let window = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
+    window.title = L10n.text("preferences.title")
     let frame = window.frame
     let minimumContentSize = window.contentMinSize
     let maximumContentSize = window.contentMaxSize

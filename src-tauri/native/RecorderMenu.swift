@@ -19,9 +19,9 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
     static let shared = RecorderMenu()
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let applicationRecordingMenu = NSMenu(title: "Recording")
+    private let applicationRecordingMenu = NSMenu(title: L10n.text("preferences.recording"))
     private var status = RecorderStatus.ready
-    private var statusLabel = "Ready"
+    private var statusLabel = L10n.text("recording.ready")
     private var recordingAnimation: Timer?
     private var recordingFrame = 0
     private lazy var recordingFrames = (0..<18).map { frame -> NSImage in
@@ -37,7 +37,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             return true
         }
         image.isTemplate = false
-        image.accessibilityDescription = "Recording"
+        image.accessibilityDescription = L10n.text("preferences.recording")
         return image
     }
     var showPreferences: (() -> Void)?
@@ -72,21 +72,21 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         let previous = self.status
         self.status = status
         let (symbol, label, help) = switch status {
-        case .selecting: ("viewfinder", "Choosing Source", "Show Recording Controls")
-        case .countingDown: ("timer", "Recording Countdown", "Click to cancel recording.")
-        case .starting: ("ellipsis.circle", "Starting", "Stop Recording")
-        case .recording: ("stop.circle.fill", "Recording", "Click to stop. Option-click to pause.")
-        case .saving: ("ellipsis.circle", "Saving", "View Recording Recovery")
-        case .paused: ("pause.circle.fill", "Paused", "Resume Recording")
-        case .pausing: ("ellipsis.circle", "Pausing", "Stop Recording")
-        case .resuming: ("ellipsis.circle", "Resuming", "Stop Recording")
-        case .recovery: ("exclamationmark.circle", "Recovery Available", "Show Recording Toolbar")
-        case .stopping: ("ellipsis.circle", "Stopping", "View Recording Recovery")
-        case .stopDelayed: ("exclamationmark.circle", "Stop Delayed", "View Recording Recovery")
-        case .saveDelayed: ("exclamationmark.circle", "Save Delayed", "View Recording Recovery")
-        case .pauseDelayed: ("exclamationmark.circle", "Pause Delayed", "Stop Recording")
-        case .startDelayed: ("exclamationmark.circle", "Start Delayed", "Stop Recording")
-        case .ready: ("record.circle", "Ready", "Show Recording Toolbar")
+        case .selecting: ("viewfinder", L10n.text("recording.choosingSource"), L10n.text("recording.showControls"))
+        case .countingDown: ("timer", L10n.text("recording.countdown"), L10n.text("recording.countdown.clickCancel"))
+        case .starting: ("ellipsis.circle", L10n.text("recording.startingShort"), L10n.text("recording.stop"))
+        case .recording: ("stop.circle.fill", L10n.text("recording.active"), L10n.text("recording.statusHelp"))
+        case .saving: ("ellipsis.circle", L10n.text("recording.saving"), L10n.text("recovery.view"))
+        case .paused: ("pause.circle.fill", L10n.text("recording.pausedShort"), L10n.text("recording.resume"))
+        case .pausing: ("ellipsis.circle", L10n.text("recording.pausing"), L10n.text("recording.stop"))
+        case .resuming: ("ellipsis.circle", L10n.text("recording.resuming"), L10n.text("recording.stop"))
+        case .recovery: ("exclamationmark.circle", L10n.text("recovery.available"), L10n.text("recording.showToolbar"))
+        case .stopping: ("ellipsis.circle", L10n.text("recording.stopping"), L10n.text("recovery.view"))
+        case .stopDelayed: ("exclamationmark.circle", L10n.text("recording.stopDelayed"), L10n.text("recovery.view"))
+        case .saveDelayed: ("exclamationmark.circle", L10n.text("recording.saveDelayed"), L10n.text("recovery.view"))
+        case .pauseDelayed: ("exclamationmark.circle", L10n.text("recording.pauseDelayed"), L10n.text("recording.stop"))
+        case .startDelayed: ("exclamationmark.circle", L10n.text("recording.startDelayed"), L10n.text("recording.stop"))
+        case .ready: ("record.circle", L10n.text("recording.ready"), L10n.text("recording.showToolbar"))
         }
         statusLabel = label
         if status != .recording {
@@ -140,8 +140,9 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
 
     func installApplicationMenu() {
         guard let main = NSApp.mainMenu else { return }
+        let fileMenu = localizeApplicationMenu(main)
         if let appMenu = main.item(at: 0)?.submenu {
-            appMenu.insertItem(item("Preferences…", .preferences, key: ","), at: min(1, appMenu.numberOfItems))
+            appMenu.insertItem(item(L10n.text("preferences.menu"), .preferences, key: ","), at: min(1, appMenu.numberOfItems))
             if let quit = appMenu.items.first(where: { $0.action == #selector(NSApplication.terminate(_:)) }) {
                 // The application menu and the status menu use the same save-before-exit path.
                 quit.target = self
@@ -149,12 +150,59 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
                 quit.tag = Action.quit.rawValue
             }
         }
-        main.item(withTitle: "File")?.submenu?.insertItem(item("Open Video…", .openVideo, key: "o"), at: 0)
-        let recording = NSMenuItem(title: "Recording", action: nil, keyEquivalent: "")
+        fileMenu?.insertItem(item(L10n.text("menu.openVideo"), .openVideo, key: "o"), at: 0)
+        let recording = NSMenuItem(title: L10n.text("preferences.recording"), action: nil, keyEquivalent: "")
         recording.submenu = applicationRecordingMenu
         applicationRecordingMenu.delegate = self
         main.insertItem(recording, at: min(3, main.numberOfItems))
         menuNeedsUpdate(applicationRecordingMenu)
+    }
+
+    private func localizeApplicationMenu(_ menu: NSMenu) -> NSMenu? {
+        let close = NSStringFromSelector(#selector(NSWindow.performClose(_:)))
+        let menuTitles = [
+            close: L10n.text("menu.file"),
+            "undo:": L10n.text("menu.edit"),
+            "toggleFullScreen:": L10n.text("menu.view"),
+            "performMiniaturize:": L10n.text("menu.window")
+        ]
+        let itemTitles = [
+            close: L10n.text("menu.closeWindow"),
+            "undo:": L10n.text("menu.undo"),
+            "redo:": L10n.text("menu.redo"),
+            "cut:": L10n.text("menu.cut"),
+            "copy:": L10n.text("menu.copy"),
+            "paste:": L10n.text("menu.paste"),
+            "selectAll:": L10n.text("menu.selectAll"),
+            "toggleFullScreen:": L10n.text("menu.fullScreen"),
+            "performMiniaturize:": L10n.text("menu.minimize"),
+            "performZoom:": L10n.text("menu.zoom"),
+            "hide:": L10n.text("menu.hide"),
+            "hideOtherApplications:": L10n.text("menu.hideOthers"),
+            "terminate:": L10n.text("menu.quit"),
+            "customShowAboutPanel:": L10n.text("menu.about")
+        ]
+        var fileMenu: NSMenu?
+        for item in menu.items {
+            guard let submenu = item.submenu else { continue }
+            // The File menu is identified by its native Close Window command.
+            let firstAction = submenu.items.first?.action.map(NSStringFromSelector)
+            if firstAction == close { fileMenu = submenu }
+            let title = firstAction.flatMap { menuTitles[$0] }
+                ?? (submenu === NSApp.helpMenu ? L10n.text("menu.help") : nil)
+            if let title {
+                item.title = title
+                submenu.title = title
+            }
+            for command in submenu.items {
+                if let action = command.action, let title = itemTitles[NSStringFromSelector(action)] {
+                    command.title = title
+                } else if let services = NSApp.servicesMenu, command.submenu === services {
+                    command.title = L10n.text("menu.services")
+                }
+            }
+        }
+        return fileMenu
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -173,78 +221,78 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         switch status {
         case .recording, .paused:
             let duration = Recorder.shared.recordedTimecode
-            let timing = NSMenuItem(title: status == .recording ? "Recording · \(duration)" : "Paused · \(duration)",
+            let timing = NSMenuItem(title: status == .recording ? L10n.text("recording.state.elapsed", ["duration": duration]) : L10n.text("recording.state.pausedElapsed", ["duration": duration]),
                                     action: nil, keyEquivalent: "")
             timing.isEnabled = false
             menu.addItem(timing)
             menu.addItem(.separator())
-            menu.addItem(item(status == .recording ? "Pause Recording" : "Resume Recording", .pause))
-            menu.addItem(item("Stop Recording", .stop))
+            menu.addItem(item(status == .recording ? L10n.text("recording.pause") : L10n.text("recording.resume"), .pause))
+            menu.addItem(item(L10n.text("recording.stop"), .stop))
             menu.addItem(.separator())
-            menu.addItem(item("Discard Recording…", .discard, key: "d"))
+            menu.addItem(item(L10n.text("recording.discardMenu"), .discard, key: "d"))
         case .ready, .selecting, .recovery:
             if status == .selecting {
-                menu.addItem(item("Cancel Selection", .stop))
+                menu.addItem(item(L10n.text("recording.cancelSelection"), .stop))
             } else {
                 let shortcut = RecordingHotKey.shared.active
-                let prepare = item("Start Recording", .prepare, key: shortcut?.menuKey ?? "")
+                let prepare = item(L10n.text("recording.start"), .prepare, key: shortcut?.menuKey ?? "")
                 if let shortcut { prepare.keyEquivalentModifierMask = shortcut.menuModifiers }
                 menu.addItem(prepare)
             }
-            menu.addItem(item("Camera Only…", .camera))
-            menu.addItem(item("USB Device…", .device))
+            menu.addItem(item(L10n.text("recording.cameraMenu"), .camera))
+            menu.addItem(item(L10n.text("recording.usbMenu"), .device))
             menu.addItem(.separator())
             addOptions(to: menu, applicationMenu: applicationMenu)
         case .countingDown:
             addStatusLabel(to: menu)
-            menu.addItem(item("Cancel Recording", .stop))
+            menu.addItem(item(L10n.text("recording.cancel"), .stop))
         case .starting, .pausing, .resuming, .pauseDelayed, .startDelayed:
             addStatusLabel(to: menu)
-            menu.addItem(item("Stop Recording", .stop))
-            menu.addItem(item("View Recovery…", .recovery))
+            menu.addItem(item(L10n.text("recording.stop"), .stop))
+            menu.addItem(item(L10n.text("recovery.viewMenu"), .recovery))
         case .stopping, .saving, .stopDelayed, .saveDelayed:
             addStatusLabel(to: menu)
-            menu.addItem(item("View Recovery…", .recovery))
+            menu.addItem(item(L10n.text("recovery.viewMenu"), .recovery))
         }
         if !applicationMenu {
             menu.addItem(.separator())
-            menu.addItem(item("Quit Kap2", .quit, key: "q"))
+            menu.addItem(item(L10n.text("menu.quit"), .quit, key: "q"))
         }
     }
 
     private func addOptions(to menu: NSMenu, applicationMenu: Bool) {
         let audio = kap2AudioPreferences()
-        let system = item("System Audio", .systemAudio)
+        let system = item(L10n.text("audio.system"), .systemAudio)
         system.state = audio & 1 == 0 ? .off : .on
         menu.addItem(system)
         menu.addItem(microphoneMenu(enabled: audio & 2 != 0))
 
         menu.addItem(.separator())
-        if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
-        let recordingHistory = item("Recording History", .history)
+        if !applicationMenu { menu.addItem(item(L10n.text("menu.openVideo"), .openVideo, key: "o")) }
+        let recordingHistory = item(L10n.text("history.recording.title"), .history)
         recordingHistory.isEnabled = RecordingLibrary.shared.hasVisibleEntries
         menu.addItem(recordingHistory)
-        let exportHistory = item("Export History", .exportHistory)
+        let exportHistory = item(L10n.text("history.export.title"), .exportHistory)
         exportHistory.isEnabled = ExportHistory.shared.hasVisibleEntries
         menu.addItem(exportHistory)
-        let recovery = item("Recording Recovery", .recovery)
+        let recovery = item(L10n.text("recovery.title"), .recovery)
         recovery.isEnabled = Recorder.shared.recordings.recovery.hasRecoverableRecordings
         menu.addItem(recovery)
-        menu.addItem(item("Open Recordings Folder", .folder))
+        menu.addItem(item(L10n.text("history.recording.openFolder"), .folder))
 
         menu.addItem(.separator())
         if !applicationMenu {
-            menu.addItem(item("Preferences…", .preferences, key: ","))
+            menu.addItem(item(L10n.text("preferences.menu"), .preferences, key: ","))
         }
-        let agent = item("Allow Local Agent Access", .agentAccess)
+        let agent = item(L10n.text("menu.agentAccess"), .agentAccess)
         agent.state = AgentControl.isEnabled ? .on : .off
         menu.addItem(agent)
         let plugins = KapPlugins.shared
         let services = plugins.services(.record)
         if services.isEmpty {
-            menu.addItem(item("Plugins…", .plugins))
+            menu.addItem(item(L10n.text("plugins.menu"), .plugins))
         } else {
-            let pluginsItem = NSMenuItem(title: "Plugins", action: nil, keyEquivalent: "")
+            let pluginsItem = NSMenuItem(title: L10n.text("preferences.plugins"), action: nil, keyEquivalent: "")
             let choices = NSMenu()
             choices.autoenablesItems = false
             for service in services {
@@ -254,28 +302,28 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
                 choices.addItem(choice)
             }
             choices.addItem(.separator())
-            choices.addItem(item("Manage Plugins…", .plugins))
+            choices.addItem(item(L10n.text("plugins.manage"), .plugins))
             pluginsItem.submenu = choices
             menu.addItem(pluginsItem)
         }
 
         menu.addItem(.separator())
-        if !applicationMenu { menu.addItem(item("About Kap2", .about)) }
-        menu.addItem(item("Send Feedback…", .feedback))
+        if !applicationMenu { menu.addItem(item(L10n.text("menu.about"), .about)) }
+        menu.addItem(item(L10n.text("menu.feedback"), .feedback))
     }
 
     private func microphoneMenu(enabled: Bool) -> NSMenuItem {
-        let microphone = NSMenuItem(title: "Microphone", action: nil, keyEquivalent: "")
+        let microphone = NSMenuItem(title: L10n.text("audio.microphone"), action: nil, keyEquivalent: "")
         let options = NSMenu()
         options.autoenablesItems = false
-        let off = item("None", .microphoneOff)
+        let off = item(L10n.text("audio.off"), .microphoneOff)
         off.state = enabled ? .off : .on
         options.addItem(off)
         let devices = MediaInputs.microphones
         let preferred = AppOptions.shared.microphoneID
         let current = devices.contains(where: { $0.uniqueID == preferred }) ? preferred : nil
         let defaultDevice = AVCaptureDevice.default(for: .audio)?.localizedName
-        let name = defaultDevice.map { "System Default (\($0))" } ?? "System Default"
+        let name = defaultDevice.map { L10n.text("audio.systemDefaultNamed", ["name": $0]) } ?? L10n.text("audio.systemDefault")
         let standard = item(name, .microphoneDevice)
         standard.state = enabled && current == nil ? .on : .off
         options.addItem(standard)

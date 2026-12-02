@@ -271,18 +271,18 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
         return composition
     }
 
-    private enum ExportError: LocalizedError {
+    private enum ExportError: Kap2DisplayError {
         case unsupportedVideo, cannotWriteGIF, originalRecording, estimateTimedOut, invalidCrop, ffmpegRequired, av1Size
 
-        var errorDescription: String? {
+        var localizationKey: String {
             switch self {
-            case .originalRecording: "Choose a different file name to preserve the original recording."
-            case .unsupportedVideo: "Could not encode this video."
-            case .invalidCrop: "The crop extends beyond the video frame."
-            case .estimateTimedOut: "Estimate timed out. Try a smaller size or lower frame rate."
-            case .cannotWriteGIF: "Could not create the GIF."
-            case .ffmpegRequired: "FFmpeg is required for this format. Install it to enable the conversion."
-            case .av1Size: "The installed AV1 encoder needs a width and height of at least 64 pixels."
+            case .originalRecording: "export.error.original"
+            case .unsupportedVideo: "export.error.encode"
+            case .invalidCrop: "export.error.crop"
+            case .estimateTimedOut: "export.error.estimateTimeout"
+            case .cannotWriteGIF: "export.error.gif"
+            case .ffmpegRequired: "export.error.ffmpeg"
+            case .av1Size: "export.error.av1Size"
             }
         }
     }

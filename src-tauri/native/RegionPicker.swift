@@ -56,7 +56,7 @@ final class RegionPicker: NSObject {
             window.setFrame(screen.frame, display: false)
             window.isOpaque = false
             window.backgroundColor = .clear
-            window.title = "Capture Area"
+            window.title = L10n.text("area.capture")
             window.setAccessibilityLabel(window.title)
             window.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 2)
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -69,7 +69,7 @@ final class RegionPicker: NSObject {
             window.contentView = view
             view.setAccessibilityElement(true)
             view.setAccessibilityRole(.group)
-            view.setAccessibilityLabel("Drag to select, move or resize the recording area. Press Esc to cancel.")
+            view.setAccessibilityLabel(L10n.text("area.accessibility"))
             window.initialFirstResponder = view
             windows.append((displayID, window, view))
             overlays[displayID] = view
@@ -148,13 +148,13 @@ final class RegionPicker: NSObject {
         dimensions.textColor = .secondaryLabelColor
         dimensions.lineBreakMode = .byTruncatingTail
         dimensions.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        configure(areaButton, symbol: "crop", title: "Area Options", action: #selector(toggleAreaOptions))
-        configure(windowButton, symbol: "macwindow", title: "Select Window", action: #selector(showWindows))
-        configure(record, symbol: "record.circle", title: "Record", action: #selector(startRecording), size: 38)
+        configure(areaButton, symbol: "crop", title: L10n.text("area.options"), action: #selector(toggleAreaOptions))
+        configure(windowButton, symbol: "macwindow", title: L10n.text("window.select"), action: #selector(showWindows))
+        configure(record, symbol: "record.circle", title: L10n.text("recording.record"), action: #selector(startRecording), size: 38)
         record.contentTintColor = .systemRed
-        configure(fullScreenButton, symbol: "viewfinder", title: "Full Screen", action: #selector(toggleFullScreen))
+        configure(fullScreenButton, symbol: "viewfinder", title: L10n.text("recording.fullScreen"), action: #selector(toggleFullScreen))
         let more = NSButton()
-        configure(more, symbol: "ellipsis", title: "More Options", action: #selector(showOptions))
+        configure(more, symbol: "ellipsis", title: L10n.text("common.moreOptions"), action: #selector(showOptions))
         let controls = NSStackView(views: [areaButton, windowButton, record, fullScreenButton, more])
         controls.alignment = .centerY
         controls.distribution = .fillEqually
@@ -172,7 +172,7 @@ final class RegionPicker: NSObject {
         let width: CGFloat = 344
         let panel = SelectionPanel(contentRect: CGRect(x: 0, y: 0, width: width, height: controlHeight + 2 * inset),
                                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "Recording Toolbar"
+        panel.title = L10n.text("recording.toolbar")
         panel.setAccessibilityLabel(panel.title)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -287,7 +287,7 @@ final class RegionPicker: NSObject {
             guard let self, !Task.isCancelled else { return }
             windowActivation = nil
             waitingForWindowAccess = false
-            dimensions.toolTip = result == .raised ? nil : "Could not bring this window forward."
+            dimensions.toolTip = result == .raised ? nil : L10n.text("window.raiseFailed")
             if result == .raised {
                 toolbarFocusOwner = selectedWindow.owningApplication?.processID
                 if !NSApp.isActive { focusToolbar() }
@@ -318,7 +318,7 @@ final class RegionPicker: NSObject {
     }
 
     private func title(of window: SCWindow) -> String {
-        let app = window.owningApplication?.applicationName ?? "Window"
+        let app = window.owningApplication?.applicationName ?? L10n.text("window.fallback")
         guard let title = window.title, !title.isEmpty, title != app else { return app }
         return "\(app) · \(title)"
     }
@@ -401,7 +401,7 @@ final class RegionPicker: NSObject {
         areaControls.update(area: selection, scale: view?.pixelScale ?? 1)
         if mode == .window {
             record.isEnabled = selectedWindow != nil
-            dimensions.stringValue = selectedWindow.map(title(of:)) ?? "No windows available"
+            dimensions.stringValue = selectedWindow.map(title(of:)) ?? L10n.text("window.none")
         } else {
             record.isEnabled = mode == .fullscreen ? view != nil : AreaGeometry.isRecordable(selection)
         }
@@ -526,7 +526,7 @@ final class RecordingSelectionOverlay {
 
     fileprivate init(area: CGRect, surface: SelectionSurface) {
         surfaces = [surface]
-        prepareSurfaces(title: "Recording Area")
+        prepareSurfaces(title: L10n.text("area.recording"))
         surface.view.showRecordingArea(area, animated: true)
     }
 
@@ -534,7 +534,7 @@ final class RecordingSelectionOverlay {
         guard let owner = window.owningApplication?.processID,
               let location = WindowLocation(id: window.windowID, owner: owner) else { return nil }
         self.surfaces = surfaces
-        prepareSurfaces(title: "Recording Window")
+        prepareSurfaces(title: L10n.text("window.recording"))
         updateWindow(location.frame(), animated: true)
         tracking = Task { [weak self] in
             while !Task.isCancelled, self != nil {
@@ -622,9 +622,9 @@ private enum AreaGuides: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .grid: "3 × 3 Grid"
-        case .crosshair: "Crosshair"
-        case .none: "None"
+        case .grid: L10n.text("area.guide.grid")
+        case .crosshair: L10n.text("area.guide.crosshair")
+        case .none: L10n.text("area.guide.none")
         }
     }
 
@@ -643,10 +643,10 @@ private final class AreaControls: NSStackView {
 
         var accessibilityTitle: String {
             switch self {
-            case .width: "Area Width"
-            case .height: "Area Height"
-            case .x: "Area X Position"
-            case .y: "Area Y Position"
+            case .width: L10n.text("area.width")
+            case .height: L10n.text("area.height")
+            case .x: L10n.text("area.x")
+            case .y: L10n.text("area.y")
             }
         }
     }
@@ -680,19 +680,19 @@ private final class AreaControls: NSStackView {
         orientation = .vertical
         alignment = .leading
         spacing = 8
-        ratios.addItems(withTitles: ["Freeform", "16:9", "4:3", "1:1", "9:16", "3:4"])
-        ratios.setAccessibilityLabel("Aspect Ratio")
+        ratios.addItems(withTitles: [L10n.text("area.freeform"), "16:9", "4:3", "1:1", "9:16", "3:4"])
+        ratios.setAccessibilityLabel(L10n.text("area.aspectRatio"))
         ratios.target = self
         ratios.action = #selector(ratioChanged)
-        recent.addItem(withTitle: "Recent")
+        recent.addItem(withTitle: L10n.text("area.recent"))
         let presets = NSStackView(views: [ratios, recent])
         presets.distribution = .fillEqually
         presets.spacing = 10
         let divider = NSBox()
         divider.boxType = .separator
-        let sizeLabel = NSTextField(labelWithString: "Size")
-        let positionLabel = NSTextField(labelWithString: "Position")
-        let guideLabel = NSTextField(labelWithString: "Guides")
+        let sizeLabel = NSTextField(labelWithString: L10n.text("common.size"))
+        let positionLabel = NSTextField(labelWithString: L10n.text("area.position"))
+        let guideLabel = NSTextField(labelWithString: L10n.text("area.guides"))
         for label in [sizeLabel, positionLabel, guideLabel] {
             label.widthAnchor.constraint(equalToConstant: 52).isActive = true
         }
@@ -703,7 +703,7 @@ private final class AreaControls: NSStackView {
         let savedGuides = UserDefaults.standard.string(forKey: AreaGuides.preferenceKey)
             .flatMap(AreaGuides.init(rawValue:)) ?? .grid
         guidePicker.selectItem(withTitle: savedGuides.title)
-        guidePicker.setAccessibilityLabel("Guides")
+        guidePicker.setAccessibilityLabel(L10n.text("area.guides"))
         guidePicker.target = self
         guidePicker.action = #selector(guidesChanged)
         guidePicker.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -975,7 +975,7 @@ private final class SelectionView: NSView {
 
         if shown.isEmpty {
             if allowsRegionEditing && highlight == nil {
-                drawPill("Select an area, then click Record    ·    Esc to cancel", centerX: bounds.midX, top: 44)
+                drawPill(L10n.text("area.selectHint"), centerX: bounds.midX, top: 44)
             }
         } else if highlight == nil {
             drawArea(shown)

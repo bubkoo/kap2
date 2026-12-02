@@ -177,7 +177,7 @@ final class Recorder {
         do {
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
-            if !Task.isCancelled { showAlert("Could not list recording sources", detail: error.localizedDescription) }
+            if !Task.isCancelled { showAlert(L10n.text("recording.sourcesError"), detail: L10n.describe(error)) }
             return
         }
         guard !Task.isCancelled, !recovery.isSaving else { return }
@@ -189,7 +189,7 @@ final class Recorder {
             guard let target = CaptureTarget(selection: region, in: content) else {
                 overlay?.close()
                 self.publishState()
-                self.showAlert("Recording target unavailable", detail: "Please select an available display or window.")
+                self.showAlert(L10n.text("recording.targetUnavailable"), detail: L10n.text("recording.chooseAvailableTarget"))
                 return
             }
             self.confirmCapture(target, region: region, overlay: overlay)
@@ -270,7 +270,7 @@ final class Recorder {
             recordingOverlay = overlay
         } catch {
             overlay?.close()
-            showAlert("Could not protect recording", detail: error.localizedDescription)
+            showAlert(L10n.text("recording.protectionError"), detail: L10n.describe(error))
             publishState()
         }
     }
@@ -307,10 +307,10 @@ final class Recorder {
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Discard this recording?"
-        alert.informativeText = "The current recording and its segments will be moved to the Trash."
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        let discard = alert.addButton(withTitle: "Discard")
+        alert.messageText = L10n.text("recording.discardConfirm")
+        alert.informativeText = L10n.text("recording.discardDetail")
+        alert.addButton(withTitle: L10n.text("common.cancel")).keyEquivalent = "\u{1b}"
+        let discard = alert.addButton(withTitle: L10n.text("recording.discard"))
         discard.hasDestructiveAction = true
         discard.keyEquivalent = ""
         NSApp.activate()
@@ -379,10 +379,10 @@ final class Recorder {
 
     private func confirmRecoveryQuit() -> Bool {
         let alert = NSAlert()
-        alert.messageText = "Quit and recover later?"
-        alert.informativeText = "Completed segments are protected and will appear in Recording Recovery next time. An unfinished segment may be unusable."
-        alert.addButton(withTitle: "Keep Waiting")
-        alert.addButton(withTitle: "Quit and Recover Later")
+        alert.messageText = L10n.text("recovery.quitConfirm")
+        alert.informativeText = L10n.text("recovery.quitDetail")
+        alert.addButton(withTitle: L10n.text("recovery.wait"))
+        alert.addButton(withTitle: L10n.text("recovery.quit"))
         return alert.runModal() == .alertSecondButtonReturn
     }
 
@@ -435,7 +435,7 @@ final class Recorder {
             try FileManager.default.createDirectory(at: recordingsDirectory, withIntermediateDirectories: true)
             NSWorkspace.shared.open(recordingsDirectory)
         } catch {
-            showAlert("Could not open the recordings folder", detail: error.localizedDescription)
+            showAlert(L10n.text("history.recording.folderError"), detail: L10n.describe(error))
         }
     }
 
@@ -444,10 +444,10 @@ final class Recorder {
             do { try RecordingLibrary.shared.flush() }
             catch {
                 let alert = NSAlert()
-                alert.messageText = "Editing settings have not been saved"
-                alert.informativeText = error.localizedDescription
-                alert.addButton(withTitle: "Go Back")
-                alert.addButton(withTitle: "Quit Anyway")
+                alert.messageText = L10n.text("recording.unsavedEdits")
+                alert.informativeText = L10n.describe(error)
+                alert.addButton(withTitle: L10n.text("common.back"))
+                alert.addButton(withTitle: L10n.text("menu.quitAnyway"))
                 guard alert.runModal() == .alertSecondButtonReturn else {
                     forceRecoveryQuit = false
                     return false
@@ -479,9 +479,9 @@ final class Recorder {
     private func showPermissionHelp(_ permission: Permission) -> Bool {
         let notice: (heading: String, explanation: String) = switch permission {
         case .microphone:
-            ("Allow Microphone Access", "Enable Kap2 under Microphone in Privacy & Security to record your voice.")
+            (L10n.text("permissions.microphoneTitle"), L10n.text("permissions.microphoneHint"))
         case .camera:
-            ("Allow Camera Access", "Enable Kap2 under Camera in Privacy & Security, then try recording again.")
+            (L10n.text("permissions.cameraTitle"), L10n.text("permissions.cameraHint"))
         }
         let response = PermissionHelpPanel(heading: notice.heading, explanation: notice.explanation,
                                            canContinueWithoutMicrophone: permission == .microphone).present()

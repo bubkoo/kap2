@@ -17,6 +17,13 @@ const links = new Map();
 const recordings = new Map();
 const formats = new Set(['mp4', 'hevc', 'av1', 'webm', 'gif', 'apng']);
 const appDirectory = process.argv[2];
+const hostMessages = JSON.parse(process.env.KAP2_PLUGIN_MESSAGES ?? '{}');
+
+function hostError(key, args = {}) {
+  const template = hostMessages[key] ?? key;
+  return new Error(template.replace(/\{([A-Za-z][A-Za-z0-9_]*)\}/g,
+    (token, name) => Object.hasOwn(args, name) ? String(args[name]) : token));
+}
 
 const shell = {
   async openExternal(url) { await run('/usr/bin/open', ['--', String(url)]); },
@@ -58,7 +65,7 @@ function run(command, args, signal, onLine) {
     child.on('error', reject);
     child.on('close', status => {
       if (status === 0) resolve();
-      else reject(new Error(errors.trim() || command + ' could not finish.'));
+      else reject(errors.trim() ? new Error(errors.trim()) : hostError('commandFailed', {command}));
     });
   });
 }
@@ -66,7 +73,7 @@ function run(command, args, signal, onLine) {
 async function loadPackage(root) {
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   if (!/^kap-[a-z0-9][a-z0-9._-]*$/.test(metadata.name ?? '')) {
-    throw new Error('A Kap plugin package name must start with kap-.');
+    throw hostError('packageName');
   }
   let entry;
   try { entry = require.resolve(root); }
@@ -83,7 +90,7 @@ async function loadPackage(root) {
   const groups = [];
   for (const kind of ['edit', 'share', 'record']) {
     const candidates = content[kind + 'Services'] ?? [];
-    if (!Array.isArray(candidates)) throw new Error('Expected an array of ' + kind + ' services.');
+    if (!Array.isArray(candidates)) throw hostError('expectedServices', {kind});
     for (const service of candidates) {
       if (!service || typeof service.title !== 'string' || !service.title.trim()) continue;
       if (kind !== 'record' && typeof service.action !== 'function') continue;
@@ -100,7 +107,7 @@ async function loadPackage(root) {
       if (fields.length) groups.push({title: service.title, description: service.configDescription, fields});
     }
   }
-  if (!services.length) throw new Error('This package does not export any Kap services.');
+  if (!services.length) throw hostError('noServices');
   return {metadata, content, schema, services, groups};
 }
 
@@ -122,7 +129,7 @@ function configStore(file, schema) {
   };
   function modify(key, operation) {
     const parts = split(key);
-    if (parts.some(part => ['__proto__', 'constructor', 'prototype'].includes(part))) throw new Error('Invalid config key.');
+    if (parts.some(part => ['__proto__', 'constructor', 'prototype'].includes(part))) throw hostError('configKey');
     const value = readConfig(file, schema);
     const leaf = parts.pop();
     let branch = value;
@@ -155,23 +162,23 @@ function configStore(file, schema) {
 }
 
 function validateConfig(value, schema, requireFields = true) {
-  if (!value || Array.isArray(value) || typeof value !== 'object') throw new Error('Enter a JSON object.');
+  if (!value || Array.isArray(value) || typeof value !== 'object') throw hostError('jsonObject');
   for (const [key, rule] of Object.entries(schema)) {
     const label = rule.title ?? key;
     const setting = value[key];
     if (setting === undefined || (rule.required && setting === '')) {
-      if (requireFields && rule.required) throw new Error(label + ' is required.');
+      if (requireFields && rule.required) throw hostError('required', {label});
       continue;
     }
     const type = setting === null ? 'null' : Array.isArray(setting) ? 'array' : typeof setting;
     if (rule.type && ![rule.type].flat().some(expected => expected === type || (expected === 'integer' && Number.isInteger(setting)))) {
-      throw new Error(label + ' must be ' + rule.type + '.');
+      throw hostError('typeMismatch', {label, type: rule.type});
     }
     if ((rule.enum && !rule.enum.some(item => JSON.stringify(item) === JSON.stringify(setting))) ||
         (typeof setting === 'string' && (setting.length < rule.minLength || setting.length > rule.maxLength ||
           (rule.pattern && !new RegExp(rule.pattern).test(setting)))) ||
         (type === 'number' && (setting < rule.minimum || setting > rule.maximum))) {
-      throw new Error(label + ' is outside the allowed values.');
+      throw hostError('allowedValues', {label});
     }
   }
 }
@@ -251,7 +258,7 @@ function serviceContext(message, job, config, metadata) {
     notify: text => onProgress(text),
     openConfigFile: () => config.openInEditor(),
     waitForDeepLink: () => new Promise((resolve, reject) => {
-      if (links.has(metadata.name)) return reject(new Error('A callback is already pending for this plugin.'));
+      if (links.has(metadata.name)) return reject(hostError('pendingCallback'));
       links.set(metadata.name, {resolve, job});
       job.signal.addEventListener('abort', () => reject(job.signal.reason), {once: true});
     }),
@@ -261,13 +268,13 @@ function serviceContext(message, job, config, metadata) {
     format: message.format, prettyFormat: message.prettyFormat, defaultFileName: message.defaultFileName,
     filePath: (options = {}) => {
       const type = options.fileType ?? message.format;
-      if (!formats.has(type)) throw new Error('Unsupported format requested by plugin: ' + type);
+      if (!formats.has(type)) throw hostError('unsupportedFormat', {type});
       return type === message.format ? Promise.resolve(message.file) : fileQuery(job, type);
     },
     inputPath: message.inputPath, outputPath: message.outputPath, exportOptions: message.exportOptions,
     convert: (args, text = 'Converting') => {
-      if (!Array.isArray(args) || args.some(value => typeof value !== 'string')) throw new Error('Expected FFmpeg arguments.');
-      if (!message.ffmpeg) throw new Error('This edit plugin requires FFmpeg.');
+      if (!Array.isArray(args) || args.some(value => typeof value !== 'string')) throw hostError('ffmpegArguments');
+      if (!message.ffmpeg) throw hostError('requiresFFmpeg');
       // This published version passes the video reverse filter to FFmpeg's audio graph.
       if (metadata.name === 'kap-reverse' && metadata.version === '1.0.2') {
         args = args.map((value, index) => value === 'reverse' && args[index - 1] === '-af' ? 'areverse' : value);
@@ -315,7 +322,7 @@ async function dispatch(message, job) {
     }
   }
   const service = plugin.content[message.kind + 'Services']?.[message.index];
-  if (!service || service.title !== message.title) throw new Error('The selected plugin service has changed. Import it again.');
+  if (!service || service.title !== message.title) throw hostError('serviceChanged');
   const context = serviceContext(message, job, config, plugin.metadata);
   if (message.op === 'record') {
     if (message.hook === 'willEnable') {
@@ -383,6 +390,6 @@ input.on('line', line => {
     .finally(() => {
       running.delete(job.id);
       for (const [name, link] of links) if (link.job === job) links.delete(name);
-      for (const file of job.files.values()) file.reject(new Error('The plugin action ended.'));
+      for (const file of job.files.values()) file.reject(hostError('actionEnded'));
     });
 });

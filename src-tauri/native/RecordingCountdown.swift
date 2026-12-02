@@ -13,7 +13,7 @@ final class RecordingCountdown: NSPanel {
         self.onCancel = onCancel
         let frame = Self.frame(for: region)
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        title = "Recording Countdown"
+        title = L10n.text("recording.countdown")
         setAccessibilityLabel(title)
         isOpaque = false
         backgroundColor = .clear
@@ -31,7 +31,7 @@ final class RecordingCountdown: NSPanel {
         number.font = .monospacedDigitSystemFont(ofSize: 44, weight: .semibold)
         number.textColor = .white
         number.alignment = .center
-        number.setAccessibilityHelp("Press Esc to cancel recording.")
+        number.setAccessibilityHelp(L10n.text("recording.countdown.esc"))
         number.translatesAutoresizingMaskIntoConstraints = false
         badge.addSubview(number)
         NSLayoutConstraint.activate([
@@ -77,7 +77,7 @@ final class RecordingCountdown: NSPanel {
 
     private func showNumber(_ remaining: Int) {
         number.stringValue = String(remaining)
-        number.setAccessibilityLabel(remaining == 1 ? "Recording starts in 1 second" : "Recording starts in \(remaining) seconds")
+        number.setAccessibilityLabel(remaining == 1 ? L10n.text("recording.countdown.one") : L10n.text("recording.countdown.remaining", ["remaining": String(remaining)]))
     }
 
     private static func frame(for region: CaptureRegion?) -> CGRect {
