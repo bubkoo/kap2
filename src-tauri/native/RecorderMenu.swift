@@ -221,8 +221,12 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
-        menu.addItem(item("Recording History", .history))
-        menu.addItem(item("Export History", .exportHistory))
+        let recordingHistory = item("Recording History", .history)
+        recordingHistory.isEnabled = RecordingLibrary.shared.hasVisibleEntries
+        menu.addItem(recordingHistory)
+        let exportHistory = item("Export History", .exportHistory)
+        exportHistory.isEnabled = ExportHistory.shared.hasVisibleEntries
+        menu.addItem(exportHistory)
         let recovery = item("Recording Recovery", .recovery)
         recovery.isEnabled = Recorder.shared.recordings.recovery.hasRecoverableRecordings
         menu.addItem(recovery)

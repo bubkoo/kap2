@@ -80,6 +80,15 @@ final class RecordingLibrary {
 
     var recordings: [RecordingEntry] { entries.sorted { $0.addedAt > $1.addedAt } }
 
+    var hasVisibleEntries: Bool {
+        if entries.reversed().contains(where: { historyURL(for: $0) != nil }) { return true }
+        guard let candidates = try? recordingCandidates() else { return false }
+        return candidates.contains { url in
+            let source = url.standardizedFileURL.resolvingSymlinksInPath()
+            return FileManager.default.isReadableFile(atPath: source.path) && isHistoryFile(source)
+        }
+    }
+
     init(file: URL = URL.applicationSupportDirectory.appending(path: "Kap2/history.json")) {
         self.file = file
         do {
@@ -96,9 +105,7 @@ final class RecordingLibrary {
 
     func scanRecordings() {
         do {
-            let files = try FileManager.default.contentsOfDirectory(at: Self.recordingsDirectory,
-                includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
-            for url in files where url.pathExtension.lowercased() == "mp4" {
+            for url in try recordingCandidates() {
                 _ = try? register(url, discovered: true)
             }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -106,6 +113,12 @@ final class RecordingLibrary {
         } catch {
             report(error)
         }
+    }
+
+    private func recordingCandidates() throws -> [URL] {
+        try FileManager.default.contentsOfDirectory(at: Self.recordingsDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
+            .filter { $0.pathExtension.lowercased() == "mp4" }
     }
 
     @discardableResult
@@ -162,11 +175,15 @@ final class RecordingLibrary {
 
     func historyURL(for entry: RecordingEntry) -> URL? {
         let url = resolvedURL(entry)
-        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+        return isHistoryFile(url) ? url : nil
+    }
+
+    private func isHistoryFile(_ url: URL) -> Bool {
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
         // A bookmark follows a file into the Trash as well as to ordinary folders.
         var relationship: FileManager.URLRelationship = .other
         try? FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .userDomainMask, toItemAt: url)
-        return relationship == .contains ? nil : url
+        return relationship != .contains
     }
 
     func settings(_ id: UUID) -> EditSettings {

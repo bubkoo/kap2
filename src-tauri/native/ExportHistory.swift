@@ -42,6 +42,16 @@ final class ExportHistory {
     private(set) var issue: String?
     private var canPersist = true
 
+    var visibleEntries: [Entry] { entries.filter(Self.isVisible) }
+    var hasVisibleEntries: Bool { entries.contains(where: Self.isVisible) }
+
+    private static func isVisible(_ entry: Entry) -> Bool {
+        if entry.status == .exporting { return true }
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: entry.output.path, isDirectory: &isDirectory)
+            && !isDirectory.boolValue
+    }
+
     init(file: URL = URL.applicationSupportDirectory.appending(path: "Kap2/exports.json")) {
         self.file = file
         if FileManager.default.fileExists(atPath: file.path) {
@@ -183,12 +193,7 @@ final class ExportHistoryWindow: NSWindowController {
         status.stringValue = history.issue ?? ""
         status.isHidden = status.stringValue.isEmpty
         let horizontalInsets = rows.edgeInsets.left + rows.edgeInsets.right
-        let entries = history.entries.filter { entry in
-            if entry.status == .exporting { return true }
-            var isDirectory: ObjCBool = false
-            return FileManager.default.fileExists(atPath: entry.output.path, isDirectory: &isDirectory)
-                && !isDirectory.boolValue
-        }
+        let entries = history.visibleEntries
         if entries.isEmpty {
             let empty = NSTextField(labelWithString: "No exports yet. Converted files will appear here.")
             empty.textColor = .secondaryLabelColor
