@@ -192,7 +192,7 @@ final class RecoveryWindow: NSWindowController {
                 detail.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true
             }
             let primary = button(record.output != nil ? "Open Video" : (record.phase == .failed ? "Retry Save" : "Recover"), record.id, #selector(recover(_:)))
-            primary.isEnabled = record.output != nil || (!recovery.isSaving && recovery.activeCaptureID == nil && record.hasRecoveryCandidates)
+            primary.isEnabled = record.output != nil || recovery.canRecover(record)
             let alternate = button("Save As…", record.id, #selector(saveAs(_:)))
             alternate.isHidden = record.output != nil || active || saving
             alternate.isEnabled = record.output == nil && primary.isEnabled

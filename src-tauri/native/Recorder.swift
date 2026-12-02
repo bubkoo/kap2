@@ -371,7 +371,7 @@ final class Recorder {
         } else if countdown != nil { status = .countingDown }
         else if committingSelection { status = .starting }
         else if picker != nil || mediaPicker != nil || preparation != nil { status = .selecting }
-        else { status = recovery.hasInterruptedRecordings || !recovery.loadIssues.isEmpty ? .recovery : .ready }
+        else { status = recovery.hasRecoverableRecordings ? .recovery : .ready }
         RecorderMenu.shared.update(status)
     }
 

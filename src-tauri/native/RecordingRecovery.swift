@@ -151,10 +151,21 @@ final class RecordingRecovery {
     var isSaving: Bool { !jobs.isEmpty }
     var pending: [RecoveryRecording] { records.values.filter(\.needsAttention).sorted { $0.createdAt > $1.createdAt } }
     var hasInterruptedRecordings: Bool { records.values.contains { $0.output == nil } }
+    var hasRecoverableRecordings: Bool { records.values.contains(where: canRecover) }
     var pendingHistory: [RecoveryRecording] { records.values.filter { $0.output != nil && $0.addedToHistory != true } }
     var pendingPluginCleanup: [RecoveryRecording] { records.values.filter { $0.pluginStates?.isEmpty == false } }
     func isSaving(_ id: UUID) -> Bool { jobs[id] != nil }
     func folder(_ id: UUID) -> URL { directory.appending(path: id.uuidString, directoryHint: .isDirectory) }
+
+    func canRecover(_ record: RecoveryRecording) -> Bool {
+        guard activeCaptureID == nil, !isSaving, record.output == nil else { return false }
+        let folder = folder(record.id)
+        return record.parts.contains { part in
+            guard part.isRecoveryCandidate else { return false }
+            let url = part.readableURL(in: folder)
+            return FileManager.default.isReadableFile(atPath: url.path) && (try? RecoveryFileStamp(url)) != nil
+        }
+    }
 
     init(directory: URL = RecordingRecovery.directory, stallAfter: Duration = .seconds(30),
          writer: Writer? = nil) {
