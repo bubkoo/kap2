@@ -160,6 +160,15 @@ final class RecordingLibrary {
         return url
     }
 
+    func historyURL(for entry: RecordingEntry) -> URL? {
+        let url = resolvedURL(entry)
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+        // A bookmark follows a file into the Trash as well as to ordinary folders.
+        var relationship: FileManager.URLRelationship = .other
+        try? FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: .userDomainMask, toItemAt: url)
+        return relationship == .contains ? nil : url
+    }
+
     func settings(_ id: UUID) -> EditSettings {
         entries.first(where: { $0.id == id })?.edits ?? EditSettings()
     }

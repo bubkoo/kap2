@@ -103,6 +103,8 @@ final class LibraryWindow: NSWindowController {
             name: RecordingLibrary.changed, object: library)
         NotificationCenter.default.addObserver(self, selector: #selector(libraryIssue),
             name: RecordingLibrary.issue, object: library)
+        NotificationCenter.default.addObserver(self, selector: #selector(refreshFiles),
+            name: NSWindow.didBecomeKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowClosing),
             name: NSWindow.willCloseNotification, object: window)
     }
@@ -152,7 +154,10 @@ final class LibraryWindow: NSWindowController {
     @objc private func openEntry(_ sender: NSButton) {
         guard let value = sender.identifier?.rawValue, let id = UUID(uuidString: value) else { return }
         do { onOpen(try library.sourceURL(id)) }
-        catch { showIssue(error.localizedDescription) }
+        catch {
+            refreshFiles()
+            showIssue(error.localizedDescription)
+        }
     }
 
     @objc private func libraryChanged() {
@@ -160,6 +165,8 @@ final class LibraryWindow: NSWindowController {
     }
 
     @objc private func libraryIssue() { showIssue(library.lastError) }
+
+    @objc private func refreshFiles() { reload(preservingScrollPosition: true) }
 
     private func showIssue(_ message: String?) {
         status.stringValue = message ?? ""
@@ -171,21 +178,17 @@ final class LibraryWindow: NSWindowController {
         do { try library.flush() } catch { library.report(error) }
     }
 
-    private func reload() {
+    private func reload(preservingScrollPosition: Bool = false) {
+        let origin = preservingScrollPosition ? scroll.contentView.bounds.origin : .zero
         loadTask?.cancel()
         for view in list.arrangedSubviews {
             list.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
         showIssue(library.lastError)
-        let entries = library.recordings
-        var rows: [(RecordingEntry, NSImageView, NSTextField)] = []
-        if entries.isEmpty {
-            let empty = NSTextField(labelWithString: "No recordings yet. Drop a video here or start recording.")
-            empty.textColor = .secondaryLabelColor
-            list.addArrangedSubview(empty)
-        }
-        for entry in entries {
+        var rows: [(RecordingEntry, URL, NSImageView, NSTextField)] = []
+        for entry in library.recordings {
+            guard let url = library.historyURL(for: entry) else { continue }
             let image = NSImageView()
             image.imageScaling = .scaleProportionallyUpOrDown
             image.wantsLayer = true
@@ -193,7 +196,7 @@ final class LibraryWindow: NSWindowController {
             image.layer?.masksToBounds = true
             image.layer?.backgroundColor = NSColor.black.cgColor
             if let cached = thumbnails[entry.id], cached.0 == entry.fingerprint { image.image = cached.1 }
-            let name = NSTextField(labelWithString: URL(filePath: entry.path).lastPathComponent)
+            let name = NSTextField(labelWithString: url.lastPathComponent)
             name.lineBreakMode = .byTruncatingMiddle
             name.font = .systemFont(ofSize: 13, weight: .medium)
             name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -226,17 +229,22 @@ final class LibraryWindow: NSWindowController {
                 image.widthAnchor.constraint(equalToConstant: 140),
                 image.heightAnchor.constraint(equalToConstant: 80)
             ])
-            rows.append((entry, image, detail))
+            rows.append((entry, url, image, detail))
+        }
+        if rows.isEmpty {
+            let empty = NSTextField(labelWithString: "No recordings yet. Drop a video here or start recording.")
+            empty.textColor = .secondaryLabelColor
+            list.addArrangedSubview(empty)
         }
         list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(1, list.fittingSize.height)))
-        scroll.contentView.scroll(to: .zero)
+        let proposed = CGRect(origin: origin, size: scroll.contentView.bounds.size)
+        scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(proposed).origin)
         scroll.reflectScrolledClipView(scroll.contentView)
         loadTask = Task { [weak self] in
             guard let self else { return }
-            for (entry, image, detail) in rows {
+            for (entry, url, image, detail) in rows {
                 guard !Task.isCancelled else { return }
                 do {
-                    let url = try library.sourceURL(entry.id)
                     let asset = AVURLAsset(url: url)
                     let duration = try await asset.load(.duration).seconds
                     guard duration.isFinite, duration > 0,
@@ -271,7 +279,7 @@ final class LibraryWindow: NSWindowController {
     }
 
     private func details(_ entry: RecordingEntry) -> String {
-        let date = entry.recordedAt.formatted(.dateTime.year().month(.abbreviated).day().hour().minute().locale(Locale(identifier: "en_US")))
+        let date = historyTimestamp(entry.recordedAt)
         guard let duration = entry.duration, duration.isFinite, let frameRate = entry.frameRate else {
             return "\(date)  ·  Loading…"
         }

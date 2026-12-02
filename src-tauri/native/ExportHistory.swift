@@ -130,7 +130,7 @@ final class ExportHistoryWindow: NSWindowController {
         rows.spacing = 8
         rows.edgeInsets = NSEdgeInsets(top: windowInset, left: windowInset, bottom: 0, right: windowInset)
         rows.translatesAutoresizingMaskIntoConstraints = false
-        let document = NSView()
+        let document = HistoryDocumentView()
         document.addSubview(rows)
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -158,6 +158,8 @@ final class ExportHistoryWindow: NSWindowController {
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(refresh),
                                                name: ExportHistory.changed, object: history)
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+                                               name: NSWindow.didBecomeKeyNotification, object: window)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -181,12 +183,18 @@ final class ExportHistoryWindow: NSWindowController {
         status.stringValue = history.issue ?? ""
         status.isHidden = status.stringValue.isEmpty
         let horizontalInsets = rows.edgeInsets.left + rows.edgeInsets.right
-        if history.entries.isEmpty {
+        let entries = history.entries.filter { entry in
+            if entry.status == .exporting { return true }
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: entry.output.path, isDirectory: &isDirectory)
+                && !isDirectory.boolValue
+        }
+        if entries.isEmpty {
             let empty = NSTextField(labelWithString: "No exports yet. Converted files will appear here.")
             empty.textColor = .secondaryLabelColor
             rows.addArrangedSubview(empty)
         }
-        for entry in history.entries {
+        for entry in entries {
             let hasOutput = outputAvailable(entry)
             let icon = ExportHistoryIcon(url: hasOutput ? entry.output : nil)
             icon.image = NSWorkspace.shared.icon(forFile: hasOutput ? entry.output.path : entry.source.path)
@@ -197,7 +205,7 @@ final class ExportHistoryWindow: NSWindowController {
             title.lineBreakMode = .byTruncatingMiddle
             title.toolTip = title.stringValue
             title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let date = entry.date.formatted(.dateTime.month().day().hour().minute())
+            let date = historyTimestamp(entry.date)
             let subtitle = NSTextField(labelWithString:
                 [entry.format.title, entry.status.title, entry.status == .exporting ? entry.detail : nil, date]
                     .compactMap { $0 }.joined(separator: " · "))
