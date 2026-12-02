@@ -41,19 +41,18 @@ final class VideoPreview: NSView {
 
     override func layout() {
         super.layout()
-        let frame: CGRect
-        if sourceSize.width > 0, sourceSize.height > 0 {
-            let backingScale = window?.backingScaleFactor ?? 1
-            let scale = min(1 / backingScale, bounds.width / sourceSize.width, bounds.height / sourceSize.height)
-            let size = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
-            frame = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
-                           width: size.width, height: size.height)
-        } else {
-            frame = .zero
-        }
+        let size = Self.fittedSize(sourceSize, in: bounds.size, at: window?.backingScaleFactor ?? 1)
+        let frame = size == .zero ? .zero : CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                                                  width: size.width, height: size.height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         playerLayer.frame = frame
         CATransaction.commit()
+    }
+
+    static func fittedSize(_ pixels: CGSize, in available: CGSize, at backingScale: CGFloat) -> CGSize {
+        guard pixels.width > 0, pixels.height > 0, available.width > 0, available.height > 0 else { return .zero }
+        let scale = min(1 / backingScale, available.width / pixels.width, available.height / pixels.height)
+        return CGSize(width: pixels.width * scale, height: pixels.height * scale)
     }
 }

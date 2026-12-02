@@ -229,7 +229,7 @@ final class Editor: NSWindowController {
         window.contentView = root
         window.installTitleBar(in: root)
         window.onPreviewHover = { [weak self] in self?.refreshPlaybackOverlay() }
-        let resultInset: CGFloat = 16
+        let resultInset = EditorWindow.resultInset
         NSLayoutConstraint.activate([
             content.topAnchor.constraint(equalTo: root.topAnchor),
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -239,7 +239,7 @@ final class Editor: NSWindowController {
             preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
             toolbar.widthAnchor.constraint(equalTo: content.widthAnchor),
             toolbar.heightAnchor.constraint(equalToConstant: EditorWindow.toolbarHeight),
-            resultView.topAnchor.constraint(equalTo: window.titleBarBottomAnchor, constant: 8),
+            resultView.topAnchor.constraint(equalTo: window.titleBarBottomAnchor, constant: resultInset),
             resultView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -resultInset),
             resultView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: resultInset),
             resultView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -resultInset)
@@ -324,6 +324,7 @@ final class Editor: NSWindowController {
         let saved = library.settings(entry.id)
         let filename = url.lastPathComponent
         if let window = window as? EditorWindow {
+            window.restoreEditingLayout()
             if opensNewResult { window.placeOnActiveScreen() }
             let isKapRecording = url.deletingLastPathComponent() == RecordingLibrary.recordingsDirectory
                 && filename.hasPrefix("Kap2-")
@@ -690,7 +691,8 @@ final class Editor: NSWindowController {
         showHoverFrame(at: nil)
         editorContent?.isHidden = true
         resultView.isHidden = false
-        resultView.begin(format: request.format)
+        resultView.begin(format: request.format, size: request.size.size)
+        (window as? EditorWindow)?.fitExportResult(resultView)
         syncPlayback()
         let historyID = UUID()
         let history = ExportHistory.shared
@@ -823,6 +825,7 @@ final class Editor: NSWindowController {
         resultView.clearPreview()
         resultView.isHidden = true
         editorContent?.isHidden = false
+        (window as? EditorWindow)?.restoreEditingLayout()
         refreshExportActions()
         syncPlayback()
     }
@@ -1010,6 +1013,7 @@ private final class EditorWindow: NSWindow {
     static let defaultSize = NSSize(width: 1040, height: 760)
     private static let minimumSize = NSSize(width: 540, height: 520)
     static let toolbarHeight: CGFloat = 48
+    static let resultInset: CGFloat = 16
 
     var onSpace: (() -> Bool)?
     var onEscape: (() -> Bool)?
@@ -1017,6 +1021,7 @@ private final class EditorWindow: NSWindow {
     private(set) var pointerOverPreview = false
     private let hoverTitleBar = EditorTitleBar(frame: .zero)
     private var titleBarHeight: NSLayoutConstraint?
+    private var editingLayout: (frame: CGRect, minimumSize: CGSize)?
     var titleBarBottomAnchor: NSLayoutYAxisAnchor { hoverTitleBar.bottomAnchor }
 
     func configureChrome(title: String) {
@@ -1092,6 +1097,38 @@ private final class EditorWindow: NSWindow {
         minSize = NSSize(width: min(Self.minimumSize.width, width), height: min(Self.minimumSize.height, height))
         setFrame(NSRect(x: available.midX - width / 2, y: available.midY - height / 2,
                         width: width, height: height), display: false)
+    }
+
+    func fitExportResult(_ result: ExportResultView) {
+        guard editingLayout == nil, !styleMask.contains(.fullScreen),
+              let screen = screen ?? NSScreen.main else { return }
+        let available = screen.visibleFrame.insetBy(dx: 20, dy: 16)
+        let horizontalInsets = 2 * Self.resultInset
+        let verticalInsets = horizontalInsets + (titleBarHeight?.constant ?? 32)
+        let limit = CGSize(width: min(available.width, Self.defaultSize.width) - horizontalInsets,
+                           height: min(available.height, Self.defaultSize.height) - verticalInsets)
+        guard limit.width > 0, limit.height > 0 else { return }
+        let size = result.preferredSize(in: limit, at: screen.backingScaleFactor)
+        let width = size.width + horizontalInsets
+        let height = size.height + verticalInsets
+        let x = min(max(frame.midX - width / 2, available.minX), available.maxX - width)
+        let y = min(max(frame.midY - height / 2, available.minY), available.maxY - height)
+        editingLayout = (frame, minSize)
+        minSize = CGSize(width: min(width, ExportResultView.minimumSize.width + horizontalInsets),
+                         height: min(height, ExportResultView.minimumSize.height + verticalInsets))
+        setFrame(CGRect(x: x.rounded(), y: y.rounded(), width: width, height: height), display: true)
+    }
+
+    func restoreEditingLayout() {
+        guard let layout = editingLayout else { return }
+        editingLayout = nil
+        minSize = layout.minimumSize
+        guard !styleMask.contains(.fullScreen) else { return }
+        if NSScreen.screens.contains(where: { $0.frame.intersects(layout.frame) }) {
+            setFrame(layout.frame, display: true)
+        } else {
+            placeOnActiveScreen()
+        }
     }
 
     override func sendEvent(_ event: NSEvent) {
