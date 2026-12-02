@@ -34,6 +34,7 @@ final class RegionPicker: NSObject {
     private let record = NSButton()
     private let fullScreenButton = NSButton()
     private var toolbar: NSPanel?
+    private var toolbarHiddenForDrag = false
     private var keyMonitor: Any?
     private var finished = false
 
@@ -128,6 +129,7 @@ final class RegionPicker: NSObject {
         guard !waitingForWindowAccess else { return }
         NSApp.activate(ignoringOtherApps: true)
         if let windowPicker { windowPicker.window?.makeKeyAndOrderFront(nil) }
+        else if toolbarHiddenForDrag { activeView?.window?.makeKey() }
         else { toolbar?.makeKeyAndOrderFront(nil) }
     }
 
@@ -403,7 +405,23 @@ final class RegionPicker: NSObject {
         } else {
             record.isEnabled = mode == .fullscreen ? view != nil : AreaGeometry.isRecordable(selection)
         }
-        if placeToolbar { positionToolbar() }
+        if placeToolbar { updateToolbarForSelection() }
+    }
+
+    private func updateToolbarForSelection() {
+        if activeView?.isDragging == true {
+            if !toolbarHiddenForDrag {
+                toolbarHiddenForDrag = true
+                toolbar?.orderOut(nil)
+                activeView?.window?.makeKey()
+            }
+            return
+        }
+        positionToolbar()
+        if toolbarHiddenForDrag {
+            toolbarHiddenForDrag = false
+            toolbar?.orderFrontRegardless()
+        }
     }
 
     private func positionToolbar() {
@@ -432,6 +450,7 @@ final class RegionPicker: NSObject {
     }
 
     @objc private func startRecording() {
+        guard !toolbarHiddenForDrag else { return }
         switch mode {
         case .region:
             guard let id = activeDisplay, let view = activeView, AreaGeometry.isRecordable(view.selection) else { return }
@@ -782,6 +801,7 @@ private final class SelectionView: NSView {
     var allowsRegionEditing = true
     var highlight: CGRect?
     private(set) var selection = CGRect.zero
+    private(set) var isDragging = false
     private var recordingMask: RecordingMaskView?
     private var drag: Drag?
     private enum Gesture { case draw, move, resize(AreaHandle) }
@@ -821,6 +841,7 @@ private final class SelectionView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let drag else { return }
+        isDragging = true
         selection = draggedSelection(with: event, drag: drag)
         onSelection?()
         needsDisplay = true
@@ -831,6 +852,7 @@ private final class SelectionView: NSView {
         let finalSelection = draggedSelection(with: event, drag: drag)
         selection = AreaGeometry.isRecordable(finalSelection) ? finalSelection : drag.original
         self.drag = nil
+        isDragging = false
         onSelection?()
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
@@ -892,6 +914,7 @@ private final class SelectionView: NSView {
     func cancelDrag() -> Bool {
         guard let drag else { return false }
         self.drag = nil
+        isDragging = false
         restore(drag.original)
         return true
     }
