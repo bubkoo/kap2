@@ -45,6 +45,7 @@ verify_app() {
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$bundle/Contents/Info.plist")" == com.bubkoo.kap2 ]]
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$bundle/Contents/Info.plist")" == "$version" ]]
   [[ -r "$bundle/Contents/Resources/kap-plugin-host.cjs" ]]
+  node scripts/localizations.mjs --verify-app "$bundle"
   [[ -x "$bundle/Contents/MacOS/$product" && ! -e "$bundle/Contents/MacOS/kap2ctl" ]]
   "$bundle/Contents/MacOS/$product" --help >/dev/null
   while IFS= read -r -d '' item; do

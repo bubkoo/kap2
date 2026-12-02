@@ -57,12 +57,12 @@ final class LibraryWindow: NSWindowController {
     init(library: RecordingLibrary = .shared, onOpen: @escaping (URL) -> Void) {
         self.library = library
         self.onOpen = onOpen
-        let window = makeHistoryWindow("Recording History")
+        let window = makeHistoryWindow(L10n.text("history.recording.title"))
         super.init(window: window)
 
-        let hint = NSTextField(labelWithString: "Drop a video to edit")
+        let hint = NSTextField(labelWithString: L10n.text("history.recording.drop"))
         hint.textColor = .secondaryLabelColor
-        let importButton = NSButton(title: "Open Video…", target: self, action: #selector(chooseFiles))
+        let importButton = NSButton(title: L10n.text("menu.openVideo"), target: self, action: #selector(chooseFiles))
         let header = NSStackView(views: [hint, NSView(), importButton])
         header.spacing = 12
         let windowInset: CGFloat = 16
@@ -127,7 +127,7 @@ final class LibraryWindow: NSWindowController {
                 let entry = try library.register(url)
                 if first == nil { first = try library.sourceURL(entry.id) }
             } catch {
-                failures.append("\(url.lastPathComponent) · \(error.localizedDescription)")
+                failures.append("\(url.lastPathComponent) · \(L10n.describe(error))")
             }
         }
         reload()
@@ -156,7 +156,7 @@ final class LibraryWindow: NSWindowController {
         do { onOpen(try library.sourceURL(id)) }
         catch {
             refreshFiles()
-            showIssue(error.localizedDescription)
+            showIssue(L10n.describe(error))
         }
     }
 
@@ -210,9 +210,9 @@ final class LibraryWindow: NSWindowController {
             labels.alignment = .leading
             labels.spacing = 8
             labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let open = NSButton(title: "Edit", target: self, action: #selector(openEntry(_:)))
+            let open = NSButton(title: L10n.text("common.edit"), target: self, action: #selector(openEntry(_:)))
             open.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
-            open.setAccessibilityLabel("Edit \(name.stringValue)")
+            open.setAccessibilityLabel(L10n.text("history.recording.editNamed", ["filename": name.stringValue]))
             open.setContentCompressionResistancePriority(.required, for: .horizontal)
             let row = Kap2SurfaceStack(frame: .zero)
             row.orientation = .horizontal
@@ -232,7 +232,7 @@ final class LibraryWindow: NSWindowController {
             rows.append((entry, url, image, detail))
         }
         if rows.isEmpty {
-            let empty = NSTextField(labelWithString: "No recordings yet. Drop a video here or start recording.")
+            let empty = NSTextField(labelWithString: L10n.text("history.recording.empty"))
             empty.textColor = .secondaryLabelColor
             list.addArrangedSubview(empty)
         }
@@ -272,7 +272,7 @@ final class LibraryWindow: NSWindowController {
                         thumbnails[entry.id] = (entry.fingerprint, thumbnail)
                     }
                 } catch {
-                    if !Task.isCancelled { detail.stringValue = "Video unavailable. Check its location and format." }
+                    if !Task.isCancelled { detail.stringValue = L10n.text("history.recording.unavailable") }
                 }
             }
         }
@@ -281,7 +281,7 @@ final class LibraryWindow: NSWindowController {
     private func details(_ entry: RecordingEntry) -> String {
         let date = historyTimestamp(entry.recordedAt)
         guard let duration = entry.duration, duration.isFinite, let frameRate = entry.frameRate else {
-            return "\(date)  ·  Loading…"
+            return L10n.text("history.recording.loading", ["date": date])
         }
         return "\(VideoTimecode.format(duration, frameRate: frameRate))  ·  \(date)"
     }

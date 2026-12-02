@@ -83,8 +83,10 @@ import Foundation
 }
 ''')
     binary = work / "probe"
+    run("node", str(root / "scripts/localizations.mjs"), "--output", str(work))
     run("xcrun", "swiftc", "-swift-version", "6", "-target", f"{platform.machine()}-apple-macosx15.0",
-        str(root / "src-tauri/native/RecordingJoin.swift"), str(probe), "-o", str(binary))
+        str(root / "src-tauri/native/Localization.swift"), str(root / "src-tauri/native/RecordingJoin.swift"),
+        str(probe), "-o", str(binary))
 
     first = work / "first.mp4"
     encode(first, "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=1",

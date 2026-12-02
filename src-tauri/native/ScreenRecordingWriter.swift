@@ -389,14 +389,14 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         Task { @MainActor [onEvent] in onEvent(event) }
     }
 
-    private enum WriterError: LocalizedError {
+    private enum WriterError: Kap2DisplayError {
         case configuration, noVideo, write
 
-        var errorDescription: String? {
+        var localizationKey: String {
             switch self {
-            case .configuration: "Could not configure this screen recording."
-            case .noVideo: "The screen recorder did not receive any video frames."
-            case .write: "Could not write the screen recording."
+            case .configuration: "recording.error.config"
+            case .noVideo: "recording.error.noFrames"
+            case .write: "recording.error.write"
             }
         }
     }

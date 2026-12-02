@@ -20,12 +20,12 @@ final class RecoveryWindow: NSWindowController {
         self.onOpen = onOpen
         self.onStop = onStop
         self.onQuit = onQuit
-        let window = makeHistoryWindow("Recording Recovery")
+        let window = makeHistoryWindow(L10n.text("recovery.title"))
         super.init(window: window)
 
-        let title = NSTextField(labelWithString: "Recording Recovery")
+        let title = NSTextField(labelWithString: L10n.text("recovery.title"))
         title.font = .systemFont(ofSize: 20, weight: .semibold)
-        let hint = NSTextField(wrappingLabelWithString: "Recover completed segments after an interruption. Unfinished files are kept unchanged.")
+        let hint = NSTextField(wrappingLabelWithString: L10n.text("recovery.hint"))
         hint.textColor = .secondaryLabelColor
         let header = NSStackView(views: [title, hint])
         header.orientation = .vertical
@@ -48,10 +48,10 @@ final class RecoveryWindow: NSWindowController {
         scroll.hasVerticalScroller = true
         footer.textColor = .secondaryLabelColor
         footer.maximumNumberOfLines = 4
-        quit.title = "Quit and Recover Later"
+        quit.title = L10n.text("recovery.quit")
         quit.target = self
         quit.action = #selector(quitLater)
-        let folder = NSButton(title: "Open Recovery Folder", target: self, action: #selector(openRoot))
+        let folder = NSButton(title: L10n.text("recovery.openFolder"), target: self, action: #selector(openRoot))
         let actions = NSStackView(views: [folder, NSView(), quit])
         actions.spacing = 10
         let content = NSStackView(views: [header, scroll, footer, actions])
@@ -97,7 +97,7 @@ final class RecoveryWindow: NSWindowController {
             try FileManager.default.createDirectory(at: recovery.directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             guard NSWorkspace.shared.open(recovery.directory) else { throw CocoaError(.fileReadUnknown) }
-        } catch { localIssue = "Could not open the recovery folder. \(error.localizedDescription)"; reload() }
+        } catch { localIssue = L10n.text("recovery.openFolderError", ["detail": L10n.describe(error)]); reload() }
     }
 
     private func id(_ sender: NSButton) -> UUID? { sender.identifier.flatMap { UUID(uuidString: $0.rawValue) } }
@@ -106,7 +106,7 @@ final class RecoveryWindow: NSWindowController {
         guard let id = id(sender), let record = recovery.records[id] else { return }
         if let output = record.output { onOpen(output.url); return }
         localIssue = nil
-        do { try recovery.save(id) } catch { localIssue = error.localizedDescription; reload() }
+        do { try recovery.save(id) } catch { localIssue = L10n.describe(error); reload() }
     }
 
     @objc private func saveAs(_ sender: NSButton) {
@@ -119,14 +119,14 @@ final class RecoveryWindow: NSWindowController {
             guard let self, response == .OK, let url = panel.url else { return }
             // Publication is exclusive even if the save panel offers to replace a file.
             do { localIssue = nil; try recovery.save(id, to: url) }
-            catch { localIssue = error.localizedDescription; reload() }
+            catch { localIssue = L10n.describe(error); reload() }
         }
     }
 
     @objc private func cancel(_ sender: NSButton) { if let id = id(sender) { recovery.cancel(id) } }
     @objc private func openFolder(_ sender: NSButton) {
         if let id = id(sender), !NSWorkspace.shared.open(recovery.folder(id)) {
-            localIssue = "Could not open this recording's recovery folder. Check its location and permissions."
+            localIssue = L10n.text("recovery.openSessionFolderError")
             reload()
         }
     }
@@ -144,7 +144,7 @@ final class RecoveryWindow: NSWindowController {
         let horizontalInsets = list.edgeInsets.left + list.edgeInsets.right
         let records = recovery.pending
         if records.isEmpty {
-            let empty = NSTextField(wrappingLabelWithString: "No interrupted recordings. Your completed recordings are in Recording History.")
+            let empty = NSTextField(wrappingLabelWithString: L10n.text("recovery.empty"))
             empty.textColor = .secondaryLabelColor
             list.addArrangedSubview(empty)
             empty.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -horizontalInsets).isActive = true
@@ -158,25 +158,25 @@ final class RecoveryWindow: NSWindowController {
             name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let state: String
             if saving {
-                if recovery.cancelRequested.contains(record.id) { state = "Cancel requested · Waiting for the save to finish" }
-                else if recovery.stalled.contains(record.id) { state = "Saving is taking longer than expected · Originals protected" }
-                else if let value = recovery.progress[record.id] { state = "Saving · \(Int(value * 100))%" }
-                else { state = "Preparing save…" }
-            } else if record.output != nil { state = "Recovered" }
+                if recovery.cancelRequested.contains(record.id) { state = L10n.text("recovery.cancelRequested") }
+                else if recovery.stalled.contains(record.id) { state = L10n.text("recovery.slowSave") }
+                else if let value = recovery.progress[record.id] { state = L10n.text("recovery.savingProgress", ["progress": value.formatted(.percent.precision(.fractionLength(0)))]) }
+                else { state = L10n.text("recovery.prepareSave") }
+            } else if record.output != nil { state = L10n.text("recovery.recovered") }
             else if active {
                 state = switch record.phase {
-                case .starting: "Starting recording"
-                case .pausing: "Finishing the current segment"
-                case .paused: "Recording paused"
-                case .resuming: "Resuming recording"
-                case .stopping, .failed: "Waiting for macOS · Completed segments protected"
-                default: "Recording is still active"
+                case .starting: L10n.text("recovery.starting")
+                case .pausing: L10n.text("recovery.pausing")
+                case .paused: L10n.text("recovery.paused")
+                case .resuming: L10n.text("recovery.resuming")
+                case .stopping, .failed: L10n.text("recovery.waitingSystem")
+                default: L10n.text("recovery.recordingActive")
                 }
-            } else { state = record.phase == .failed ? "Recovery needs attention" : "Interrupted recording" }
+            } else { state = record.phase == .failed ? L10n.text("recovery.needsAttention") : L10n.text("recovery.interrupted") }
             let stateLabel = NSTextField(wrappingLabelWithString: state)
             stateLabel.font = .systemFont(ofSize: 12, weight: .medium)
             stateLabel.textColor = recovery.stalled.contains(record.id) || active ? .systemOrange : .secondaryLabelColor
-            let counts = NSTextField(labelWithString: "\(record.completedCount) completed · \(record.unfinishedCount) unfinished")
+            let counts = NSTextField(labelWithString: L10n.text("recovery.counts", ["completed": record.completedCount.formatted(), "unfinished": record.unfinishedCount.formatted()]))
             counts.font = .systemFont(ofSize: 11)
             counts.textColor = .secondaryLabelColor
             let labels = NSStackView(views: [name, stateLabel, counts])
@@ -184,25 +184,25 @@ final class RecoveryWindow: NSWindowController {
             labels.alignment = .leading
             labels.spacing = 7
             labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            if let issue = record.issue?.trimmingCharacters(in: .whitespacesAndNewlines), !issue.isEmpty {
+            if let issue = record.displayIssue?.trimmingCharacters(in: .whitespacesAndNewlines), !issue.isEmpty {
                 let detail = NSTextField(wrappingLabelWithString: issue)
                 detail.font = .systemFont(ofSize: 11)
                 detail.textColor = .secondaryLabelColor
                 labels.addArrangedSubview(detail)
                 detail.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true
             }
-            let primary = button(record.output != nil ? "Open Video" : (record.phase == .failed ? "Retry Save" : "Recover"), record.id, #selector(recover(_:)))
+            let primary = button(record.output != nil ? L10n.text("common.openVideo") : (record.phase == .failed ? L10n.text("recovery.retrySave") : L10n.text("recovery.recover")), record.id, #selector(recover(_:)))
             primary.isEnabled = record.output != nil || recovery.canRecover(record)
-            let alternate = button("Save As…", record.id, #selector(saveAs(_:)))
+            let alternate = button(L10n.text("common.saveAs"), record.id, #selector(saveAs(_:)))
             alternate.isHidden = record.output != nil || active || saving
             alternate.isEnabled = record.output == nil && primary.isEnabled
             primary.isHidden = active || saving
-            let cancel = button(recovery.cancelRequested.contains(record.id) ? "Canceling…" : "Cancel Save", record.id, #selector(cancel(_:)))
+            let cancel = button(recovery.cancelRequested.contains(record.id) ? L10n.text("common.canceling") : L10n.text("recovery.cancelSave"), record.id, #selector(cancel(_:)))
             cancel.isHidden = !saving
             cancel.isEnabled = !recovery.cancelRequested.contains(record.id)
-            let stop = button("Stop Recording", record.id, #selector(stopRecording))
+            let stop = button(L10n.text("recording.stop"), record.id, #selector(stopRecording))
             stop.isHidden = !active || record.phase == .stopping || record.phase == .failed
-            let actions = NSStackView(views: [primary, alternate, cancel, stop, button("Open Folder", record.id, #selector(openFolder(_:)))])
+            let actions = NSStackView(views: [primary, alternate, cancel, stop, button(L10n.text("common.openFolder"), record.id, #selector(openFolder(_:)))])
             actions.orientation = .vertical
             actions.alignment = .leading
             actions.spacing = 6

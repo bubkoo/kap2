@@ -4,8 +4,11 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/localizations.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/localizations.mjs",
     "build": "tsc && vite build",
+    "check:localization": "node scripts/localizations.mjs --check",
     "preview": "vite preview",
     "tauri": "tauri"
   },

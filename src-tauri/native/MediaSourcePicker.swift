@@ -22,13 +22,13 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
         let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: Self.panelWidth, height: 152),
                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: panel)
-        setCenteredWindowTitle(mode == .camera ? "Camera Only" : "USB Device", on: panel)
+        setCenteredWindowTitle(mode == .camera ? L10n.text("recording.camera") : L10n.text("recording.usb"), on: panel)
         panel.backgroundColor = .windowBackgroundColor
         panel.isReleasedWhenClosed = false
         panel.delegate = self
 
-        let videoLabel = NSTextField(labelWithString: mode == .camera ? "Camera" : "Device")
-        let microphoneLabel = NSTextField(labelWithString: "Microphone")
+        let videoLabel = NSTextField(labelWithString: mode == .camera ? L10n.text("recording.cameraLabel") : L10n.text("recording.deviceLabel"))
+        let microphoneLabel = NSTextField(labelWithString: L10n.text("audio.microphone"))
         let videoRow = row(videoLabel, video)
         let audioRow = row(microphoneLabel, microphone)
         notice.textColor = .secondaryLabelColor
@@ -41,16 +41,16 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
         source.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         source.style(cornerRadius: 16)
 
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelSelection))
+        let cancel = NSButton(title: L10n.text("common.cancel"), target: self, action: #selector(cancelSelection))
         cancel.keyEquivalent = "\u{1b}"
-        record.title = "Record"
+        record.title = L10n.text("recording.record")
         record.target = self
         record.action = #selector(selectInputs)
         record.keyEquivalent = "\r"
         record.bezelStyle = .rounded
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let refreshButton = NSButton(title: "Refresh", target: self, action: #selector(refresh))
+        let refreshButton = NSButton(title: L10n.text("common.refresh"), target: self, action: #selector(refresh))
         let actions = NSStackView(views: mode == .camera ? [spacer, cancel, record] : [refreshButton, spacer, cancel, record])
         actions.spacing = 8
         actions.alignment = .centerY
@@ -116,7 +116,7 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
     private func reload(videoID: String?, microphoneID: String?) {
         let usbAvailable = mode == .camera || MediaInputs.enableUSBDevices()
         let inputs = mode == .camera ? MediaInputs.cameras : usbAvailable ? MediaInputs.usbDevices : []
-        let noSource = mode == .camera ? "No Camera Available" : "No USB Device Available"
+        let noSource = mode == .camera ? L10n.text("recording.noCamera") : L10n.text("recording.noUSB")
         fill(video, with: inputs, placeholder: inputs.isEmpty ? noSource : nil)
         let fallback = mode == .camera ? AVCaptureDevice.default(for: .video)?.uniqueID : nil
         video.select(item(for: videoID, in: video) ?? item(for: fallback, in: video) ?? video.itemArray.first)
@@ -125,8 +125,8 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
             microphone.select(item(for: microphoneID, in: microphone) ?? microphone.itemArray.first)
         } else {
             notice.stringValue = usbAvailable
-                ? "Connect and unlock an iPhone or iPad with a USB cable. Tap Trust on the device if prompted."
-                : "Kap2 could not access USB recording sources. Reconnect the device and click Refresh."
+                ? L10n.text("recording.usbConnect")
+                : L10n.text("recording.usbUnavailable")
             notice.isHidden = !inputs.isEmpty
         }
         video.isEnabled = !inputs.isEmpty

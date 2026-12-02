@@ -86,11 +86,13 @@ def audio_rms(path, track, time, source_rate):
 
 
 def verify(root):
+    run('node', str(REPO / 'scripts/localizations.mjs'), '--output', str(root))
     first, second = root / 'red.mp4', root / 'blue.mov'
     encode(first, 'red', 500)
     encode(second, 'blue', 900)
     executable = root / 'verify-recovery'
     run('xcrun', 'swiftc', '-swift-version', '6', '-target', 'arm64-apple-macosx15.0',
+        str(REPO / 'src-tauri/native/Localization.swift'),
         str(REPO / 'src-tauri/native/RecordingRecovery.swift'), str(REPO / 'src-tauri/native/RecordingJoin.swift'),
         str(REPO / 'src-tauri/native/ScreenRecordingWriter.swift'),
         str(REPO / 'scripts/verify-recovery.swift'), '-o', str(executable))

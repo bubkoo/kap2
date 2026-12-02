@@ -57,7 +57,7 @@ final class KapPluginPreferences: NSObject {
     func toggleFromMenu(_ service: KapPluginService) {
         Task {
             do { try await setRecordService(service.id, enabled: !plugins.isEnabled(service)) }
-            catch { error.localizedDescription.withCString { open?($0) } }
+            catch { L10n.describe(error).withCString { open?($0) } }
         }
     }
 
@@ -76,10 +76,10 @@ final class KapPluginPreferences: NSObject {
             let configuration = try await plugins.configuration(package(named: request.name))
             return configuration.fieldsForPreferences()
         case .save:
-            guard let json = request.json else { throw KapPluginError("Enter a JSON object.") }
+            guard let json = request.json else { throw KapPluginError(L10n.text("plugins.error.jsonObject")) }
             try await mutate { try await plugins.setConfig(json, package: package(named: request.name)) }
         case .install:
-            guard let name = request.name else { throw KapPluginError("Enter an npm package name starting with kap-.") }
+            guard let name = request.name else { throw KapPluginError(L10n.text("plugins.packageName.invalid")) }
             try await mutate { try await plugins.install(npmName: name) }
         case .remove:
             try await mutate { try await plugins.uninstall(package(named: request.name)) }
@@ -90,11 +90,11 @@ final class KapPluginPreferences: NSObject {
                 return true
             }
         case .recordService:
-            guard let enabled = request.enabled else { throw KapPluginError("Choose a recording service state.") }
+            guard let enabled = request.enabled else { throw KapPluginError(L10n.text("plugins.recordService.pickState")) }
             try await setRecordService(request.id, enabled: enabled)
         case .openLink:
             guard let url = Self.webURL(request.url), NSWorkspace.shared.open(url) else {
-                throw KapPluginError("Could not open the plugin link.")
+                throw KapPluginError(L10n.text("plugins.error.openLink"))
             }
         }
         return NSNull()
@@ -102,7 +102,7 @@ final class KapPluginPreferences: NSObject {
 
     private func package(named name: String?) throws -> KapPluginPackage {
         guard let package = plugins.packages.first(where: { $0.name == name }) else {
-            throw KapPluginError("The plugin is no longer installed.")
+            throw KapPluginError(L10n.text("plugins.error.notInstalled"))
         }
         return package
     }
@@ -110,16 +110,16 @@ final class KapPluginPreferences: NSObject {
     private func setRecordService(_ id: String?, enabled: Bool) async throws {
         try await mutate {
             guard let service = plugins.service(id, kind: .record) else {
-                throw KapPluginError("The recording service is no longer installed.")
+                throw KapPluginError(L10n.text("plugins.error.serviceNotInstalled"))
             }
             guard try await plugins.setEnabled(enabled, for: service) else {
-                throw KapPluginError("The plugin declined to enable.")
+                throw KapPluginError(L10n.text("plugins.error.enableDeclined"))
             }
         }
     }
 
     private func mutate<T>(_ operation: @MainActor () async throws -> T) async throws -> T {
-        guard !editing else { throw KapPluginError("Another plugin operation is still running.") }
+        guard !editing else { throw KapPluginError(L10n.text("plugins.error.busy")) }
         editing = true
         defer { editing = false }
         return try await operation()
@@ -155,9 +155,9 @@ final class KapPluginPreferences: NSObject {
 
     private func chooseFolder() async -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "Import Kap Plugin"
-        panel.message = "Plugins run code on this Mac. Import packages you trust."
-        panel.prompt = "Import"
+        panel.title = L10n.text("plugins.import.title")
+        panel.message = L10n.text("plugins.import.trust")
+        panel.prompt = L10n.text("plugins.import.action")
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         return await withCheckedContinuation { continuation in
@@ -206,10 +206,11 @@ func kap2PluginPreference(_ json: UnsafePointer<CChar>, _ context: UnsafeMutable
             let request = try JSONDecoder().decode(KapPluginPreferences.Request.self, from: input)
             result = ["value": try await KapPluginPreferences.shared.perform(request)]
         } catch {
-            result = ["error": error.localizedDescription]
+            result = ["error": L10n.describe(error)]
         }
-        let output = (try? JSONSerialization.data(withJSONObject: result)).map { String(decoding: $0, as: UTF8.self) }
-            ?? #"{"error":"Could not read the plugin response."}"#
-        output.withCString { reply(context, $0) }
+        let data = (try? JSONSerialization.data(withJSONObject: result))
+            ?? (try? JSONEncoder().encode(["error": L10n.text("plugins.error.response")]))
+            ?? Data("{}".utf8)
+        String(decoding: data, as: UTF8.self).withCString { reply(context, $0) }
     }
 }

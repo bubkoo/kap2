@@ -36,7 +36,8 @@
       "app"
     ],
     "resources": {
-      "resources/kap-plugin-host.cjs": "kap-plugin-host.cjs"
+      "resources/kap-plugin-host.cjs": "kap-plugin-host.cjs",
+      "resources/localizations/": ""
     },
     "icon": [
       "icons/32x32.png",

@@ -329,15 +329,14 @@ final class RecordingService {
                   self.session === session, session.segment === segment,
                   session.phase != .recording, session.phase != .paused else { return }
             session.delayed = true
-            let action = switch session.phase {
-            case .starting, .resuming: "Starting"
-            case .pausing: "Pausing"
-            default: "Stopping"
+            let message = switch session.phase {
+            case .starting, .resuming: L10n.Message("recording.delay.start")
+            case .pausing: L10n.Message("recording.delay.pause")
+            default: L10n.Message("recording.delay.stop")
             }
-            let previous = self.recovery.records[session.id]?.issue.map { $0 + "\n" } ?? ""
-            let message = previous + "\(action) is taking longer than expected. Completed segments are protected."
-            do { try self.recovery.setPhase(session.id, session.phase, issue: message) }
-            catch { self.recovery.report(session.id, message + " " + error.localizedDescription) }
+            let issues = (self.recovery.records[session.id]?.issueMessages ?? []) + [message]
+            do { try self.recovery.setPhase(session.id, session.phase, issues: issues) }
+            catch { self.recovery.report(session.id, issues + [.init("common.verbatim", error: error)]) }
             self.onEvent?(.changed)
             self.onEvent?(.attention)
         }
@@ -444,7 +443,7 @@ final class RecordingService {
                 release(session, stopPlugins: false)
                 onEvent?(.discarded)
             } catch {
-                recovery.report(session.id, "Could not discard the recording. " + error.localizedDescription)
+                recovery.report(session.id, [.init("recording.discardFailed", error: error)])
                 release(session, stopPlugins: false)
                 onEvent?(.failed(session.id, capture: false))
             }
@@ -453,7 +452,7 @@ final class RecordingService {
         release(session, stopPlugins: false)
         do { try recovery.save(session.id) }
         catch {
-            recovery.report(session.id, "Save failed. Original segments are kept. " + error.localizedDescription)
+            recovery.report(session.id, [.init("recovery.saveFailed", error: error)])
             onEvent?(.failed(session.id, capture: false))
         }
     }
@@ -464,7 +463,7 @@ final class RecordingService {
             session.phase = .failed
             onEvent?(.hideSelection)
             let code = error is CaptureError ? "TARGET_UNAVAILABLE" : "CAPTURE_FAILED"
-            recovery.report(session.id, "Recording needs attention. All segment files are kept. " + error.localizedDescription,
+            recovery.report(session.id, [.init("recording.captureFailed", error: error)],
                             automationCode: session.automation == nil ? nil : code)
             onEvent?(.failed(session.id, capture: true))
             if let segment = session.segment {
@@ -684,14 +683,14 @@ private final class CaptureDelegate: NSObject, SCStreamDelegate {
     }
 }
 
-private enum CaptureError: LocalizedError {
+private enum CaptureError: Kap2DisplayError {
     case displayUnavailable
     case windowUnavailable
 
-    var errorDescription: String? {
+    var localizationKey: String {
         switch self {
-        case .windowUnavailable: "The selected window is closed, minimized or unavailable."
-        case .displayUnavailable: "The selected display is disconnected or unavailable."
+        case .windowUnavailable: "recording.error.windowUnavailable"
+        case .displayUnavailable: "recording.error.displayUnavailable"
         }
     }
 }

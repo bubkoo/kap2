@@ -128,13 +128,13 @@ final class RecordingHotKey {
         active = shortcut
     }
 
-    enum ShortcutError: LocalizedError {
+    enum ShortcutError: Kap2DisplayError {
         case invalid, registration
 
-        var errorDescription: String? {
+        var localizationKey: String {
             switch self {
-            case .invalid: "Use a shortcut with a modifier key or an F-key."
-            case .registration: "macOS could not register that shortcut. Try a different combination."
+            case .invalid: "preferences.shortcut.invalid"
+            case .registration: "preferences.shortcut.registration"
             }
         }
     }

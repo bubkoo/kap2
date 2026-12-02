@@ -77,13 +77,13 @@ enum RecordingJoin {
         }
     }
 
-    private enum JoinError: LocalizedError {
+    private enum JoinError: Kap2DisplayError {
         case invalidSegment, cannotExport
 
-        var errorDescription: String? {
+        var localizationKey: String {
             switch self {
-            case .invalidSegment: "A recording segment contains no usable video."
-            case .cannotExport: "Could not join the recording segments."
+            case .invalidSegment: "recovery.error.invalidSegment"
+            case .cannotExport: "recovery.error.join"
             }
         }
     }

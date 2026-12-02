@@ -1,14 +1,16 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import ShortcutInput, { type RecordingShortcut } from "./ShortcutInput";
 import PluginPreferences, { type PluginNavigation } from "./PluginPreferences";
+import { AppLanguage, resolveLanguage, translator, type MessageKey } from "./localization";
 import "./App.css";
 
 type Appearance = "system" | "light" | "dark";
 type Section = "general" | "recording" | "export" | "plugins";
 
 type AppOptions = {
+  language: string;
   showCursor: boolean;
   highlightClicks: boolean;
   captureFPS: number;
@@ -26,19 +28,19 @@ type AppOptions = {
 };
 
 const appearances = [
-  { value: "system", label: "System" },
-  { value: "light", label: "Light" },
-  { value: "dark", label: "Dark" },
+  { value: "system", label: "appearance.system" },
+  { value: "light", label: "appearance.light" },
+  { value: "dark", label: "appearance.dark" },
 ] as const;
 
 const sections = [
-  { value: "general", label: "General" },
-  { value: "recording", label: "Recording" },
-  { value: "export", label: "Export" },
-  { value: "plugins", label: "Plugins" },
+  { value: "general", label: "preferences.general" },
+  { value: "recording", label: "preferences.recording" },
+  { value: "export", label: "preferences.export" },
+  { value: "plugins", label: "preferences.plugins" },
 ] as const;
 
-function usePreference<T>(command: string, event: string, onError: (message: string) => void) {
+function usePreference<T>(command: string, event: string, onError: () => void) {
   const [value, setValue] = useState<T>();
 
   useEffect(() => {
@@ -53,7 +55,7 @@ function usePreference<T>(command: string, event: string, onError: (message: str
         if (mounted && !receivedChange) setValue(initial);
       })
       .catch(() => {
-        if (mounted) onError("Could not load preferences.");
+        if (mounted) onError();
       });
     return () => {
       mounted = false;
@@ -89,11 +91,15 @@ function Toggle({ title, description, enabled, disabled, onChange }: {
 export default function App() {
   const [section, setSection] = useState<Section>("general");
   const [pluginNavigation, setPluginNavigation] = useState<PluginNavigation>();
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ key: MessageKey } | { message: string }>();
   const [options, setOptions] = useState<AppOptions>();
+  const [optionsFailed, setOptionsFailed] = useState(false);
+  const language = resolveLanguage(options?.language);
+  const t = translator(language);
   const viewportRef = useRef<HTMLDivElement>(null);
-  const appearance = usePreference<Appearance>("appearance_preference", "appearance-changed", setError);
-  const sources = usePreference<number>("audio_preferences", "audio-preferences-changed", setError);
+  const reportPreferenceError = useCallback(() => setError({ key: "preferences.error.load" }), []);
+  const appearance = usePreference<Appearance>("appearance_preference", "appearance-changed", reportPreferenceError);
+  const sources = usePreference<number>("audio_preferences", "audio-preferences-changed", reportPreferenceError);
 
   useLayoutEffect(() => {
     viewportRef.current?.scrollTo(0, 0);
@@ -104,11 +110,15 @@ export default function App() {
     const subscription = listen<AppOptions>("app-options-changed", ({ payload }) => {
       if (mounted) {
         setOptions(payload);
-        if (payload.issue) setError(payload.issue);
+        if (payload.issue) setError({ message: payload.issue });
       }
     });
     subscription.then(() => invoke("request_app_options"))
-      .catch(() => { if (mounted) setError("Could not load recording and export preferences."); });
+      .catch(() => {
+        if (!mounted) return;
+        setOptionsFailed(true);
+        setError({ key: "preferences.error.loadOptions" });
+      });
     return () => {
       mounted = false;
       void subscription.then((unlisten) => unlisten()).catch(() => {});
@@ -119,6 +129,10 @@ export default function App() {
     document.documentElement.dataset.appearance = appearance ?? "system";
   }, [appearance]);
 
+  useLayoutEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+
   useEffect(() => {
     let mounted = true;
     const openPlugins = async () => {
@@ -126,10 +140,10 @@ export default function App() {
         const request = await invoke<PluginNavigation | null>("take_plugin_navigation");
         if (mounted && request) {
           setSection("plugins");
-          setError("");
+          setError(undefined);
           setPluginNavigation(request);
         }
-      } catch { if (mounted) setError("Could not open plugin preferences."); }
+      } catch { if (mounted) setError({ key: "preferences.error.openPlugins" }); }
     };
     const subscription = listen("open-plugin-preferences", () => { if (mounted) void openPlugins(); });
     subscription.then(() => { if (mounted) void openPlugins(); })
@@ -141,9 +155,9 @@ export default function App() {
   }, []);
 
   async function perform(command: string, args?: Record<string, unknown>) {
-    setError("");
+    setError(undefined);
     try { await invoke(command, args); }
-    catch { setError("Could not complete the action. Please try again."); }
+    catch { setError({ key: "preferences.error.action" }); }
   }
 
   function option(field: string, value: boolean | number | string | RecordingShortcut) {
@@ -159,7 +173,7 @@ export default function App() {
 
   function selectSection(next: Section) {
     setSection(next);
-    setError("");
+    setError(undefined);
   }
 
   function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -184,108 +198,111 @@ export default function App() {
   const microphoneMissing = Boolean(options?.microphoneID &&
     !options.microphones.some((device) => device.id === options.microphoneID));
 
+  if (isTauri() && !options && !optionsFailed) return null;
+
   return (
+    <AppLanguage.Provider value={language}>
     <main>
       <header className="settings-titlebar" data-tauri-drag-region="deep">
-        <h1>Preferences</h1>
+        <h1>{t("preferences.title")}</h1>
       </header>
-      <div className="settings-navigation" role="tablist" aria-orientation="vertical" aria-label="Preference sections">
+      <div className="settings-navigation" role="tablist" aria-orientation="vertical" aria-label={t("preferences.sections")}>
         {sections.map(({ value, label }, index) => (
           <button className="settings-tab" type="button" key={value} id={`preferences-tab-${value}`} role="tab"
             aria-selected={section === value} aria-controls={`preferences-panel-${value}`} tabIndex={section === value ? 0 : -1}
             onClick={() => selectSection(value)} onKeyDown={(event) => moveTab(event, index)}>
             <span className="settings-tab-icon" data-icon={value} aria-hidden="true" />
-            {label}
+            {t(label)}
           </button>
         ))}
       </div>
       <div className="settings-content" ref={viewportRef}>
       <div className="settings-panels">
-      {error && <p className="preferences-error" role="alert">{error}</p>}
+      {error && <p className="preferences-error" role="alert">{"key" in error ? t(error.key) : error.message}</p>}
       <section className="settings-section" role="tabpanel" id="preferences-panel-recording"
         aria-labelledby="preferences-tab-recording" hidden={section !== "recording"}>
-        <Group title="Capture">
-          <Toggle title="Recording Countdown" description="Wait 3 seconds before recording."
+        <Group title={t("preferences.capture")}>
+          <Toggle title={t("recording.countdown")} description={t("preferences.countdown.hint")}
             enabled={options?.recordingCountdown ?? true} disabled={!options}
             onChange={(enabled) => option("recordingCountdown", enabled)} />
-          <Toggle title="Show Cursor" enabled={options?.showCursor ?? true} disabled={!options}
+          <Toggle title={t("preferences.cursor")} enabled={options?.showCursor ?? true} disabled={!options}
             onChange={(enabled) => option("showCursor", enabled)} />
-          <Toggle title="Highlight Clicks" enabled={options?.highlightClicks ?? false} disabled={!options?.showCursor}
+          <Toggle title={t("preferences.clicks")} enabled={options?.highlightClicks ?? false} disabled={!options?.showCursor}
             onChange={(enabled) => option("highlightClicks", enabled)} />
           <div className="option-row">
-            <span className="option-label">Capture Frame Rate</span>
-            <div className="segments frame-rate-options" role="group" aria-label="Capture Frame Rate">
+            <span className="option-label">{t("preferences.frameRate")}</span>
+            <div className="segments frame-rate-options" role="group" aria-label={t("preferences.frameRate")}>
               {[30, 60].map((fps) => <button className="segment" key={fps} disabled={!options}
                 aria-pressed={(options?.captureFPS ?? 30) === fps}
                 onClick={() => option("captureFPS", fps)}>{fps} FPS</button>)}
             </div>
           </div>
         </Group>
-        <Group title="Recording Audio">
-          <Toggle title="System Audio" enabled={Boolean((sources ?? 0) & 1)} disabled={sources === undefined}
+        <Group title={t("preferences.recordingAudio")}>
+          <Toggle title={t("audio.system")} enabled={Boolean((sources ?? 0) & 1)} disabled={sources === undefined}
             onChange={(enabled) => void perform("set_audio_preferences", { source: 1, enabled })} />
-          <Toggle title="Microphone" enabled={microphone} disabled={sources === undefined}
+          <Toggle title={t("audio.microphone")} enabled={microphone} disabled={sources === undefined}
             onChange={(enabled) => void perform("set_audio_preferences", { source: 2, enabled })} />
           <label className="option-row">
-            <span className="option-label">Input Device
-              {microphoneMissing && <small>Saved device unavailable. Using System Default.</small>}
+            <span className="option-label">{t("preferences.inputDevice")}
+              {microphoneMissing && <small>{t("preferences.deviceUnavailable")}</small>}
             </span>
-            <select aria-label="Microphone Input Device" value={microphoneMissing ? "" : options?.microphoneID ?? ""}
+            <select aria-label={t("preferences.microphoneInput")} value={microphoneMissing ? "" : options?.microphoneID ?? ""}
               disabled={!options || !microphone}
               onChange={(event) => option("microphoneID", event.currentTarget.value)}>
-              <option value="">System Default</option>
+              <option value="">{t("audio.systemDefault")}</option>
               {options?.microphones.map(({ id, title }) => <option key={id} value={id}>{title}</option>)}
             </select>
           </label>
         </Group>
         <div className="library-actions">
-          <button onClick={() => void perform("choose_video")}>Open Video…</button>
-          <button onClick={() => void perform("show_history")}>Recording History</button>
-          <button onClick={() => void perform("show_recovery")}>Recovery</button>
+          <button onClick={() => void perform("choose_video")}>{t("menu.openVideo")}</button>
+          <button onClick={() => void perform("show_history")}>{t("history.recording.title")}</button>
+          <button onClick={() => void perform("show_recovery")}>{t("recovery.shortTitle")}</button>
         </div>
       </section>
       <section className="settings-section" role="tabpanel" id="preferences-panel-export"
         aria-labelledby="preferences-tab-export" hidden={section !== "export"}>
-        <Group title="Export Defaults">
-          <Toggle title="Loop Exports" description="Repeat GIF and APNG animations by default."
+        <Group title={t("preferences.exportDefaults")}>
+          <Toggle title={t("preferences.loopExports")} description={t("preferences.loopExports.hint")}
             enabled={options?.loopExports ?? true} disabled={!options}
             onChange={(enabled) => option("loopExports", enabled)} />
-          <Toggle title="Lossy GIF Compression" description="Reduce the number of colors to make GIFs smaller."
+          <Toggle title={t("preferences.lossyGIF")} description={t("preferences.lossyGIF.hint")}
             enabled={options?.lossyGIF ?? false} disabled={!options}
             onChange={(enabled) => option("lossyGIF", enabled)} />
           <div className="option-row">
-            <div className="option-label folder-label">Save to…
+            <div className="option-label folder-label">{t("preferences.saveTo")}
               {options && <button type="button" className="folder-link" title={options.exportFolder}
                 onClick={() => action("revealFolder")}>{options.exportFolder}</button>}
             </div>
-            <button type="button" disabled={!options} onClick={() => action("chooseFolder")}>Choose…</button>
+            <button type="button" disabled={!options} onClick={() => action("chooseFolder")}>{t("common.choose")}</button>
           </div>
         </Group>
-        <button className="history-button" onClick={() => action("exports")}>Export History</button>
+        <button className="history-button" onClick={() => action("exports")}>{t("history.export.title")}</button>
       </section>
       <section className="settings-section" role="tabpanel" id="preferences-panel-general"
         aria-labelledby="preferences-tab-general" hidden={section !== "general"}>
         <div className="settings-card">
           <div className="option-row">
-            <span className="option-label">Appearance</span>
-            <div className="segments appearance-options" role="radiogroup" aria-label="Appearance">
+            <span className="option-label">{t("preferences.appearance")}</span>
+            <div className="segments appearance-options" role="radiogroup" aria-label={t("preferences.appearance")}>
               {appearances.map(({ value, label }) => (
                 <label key={value}>
                   <input type="radio" name="appearance" value={value}
                     disabled={appearance === undefined} checked={appearance === value}
                     onChange={() => void perform("set_appearance", { appearance: value })} />
-                  <span>{label}</span>
+                  <span>{t(label)}</span>
                 </label>
               ))}
             </div>
           </div>
         </div>
-        <Group title="Keyboard Shortcuts">
-          <Toggle title="Enable Global Shortcut" enabled={options?.shortcutsEnabled ?? true} disabled={!options}
+        <Group title={t("preferences.shortcuts")}>
+          <Toggle title={t("preferences.globalShortcut")} enabled={options?.shortcutsEnabled ?? true} disabled={!options}
             onChange={(enabled) => option("shortcutsEnabled", enabled)} />
           {options?.shortcutsEnabled && <div className="option-row shortcut-row">
-            <span className="option-label">Toggle Recording
-              <small className="shortcut-hint" id="recording-shortcut-hint">Press a key combination or paste an accelerator.</small>
+            <span className="option-label">{t("preferences.toggleRecording")}
+              <small className="shortcut-hint" id="recording-shortcut-hint">{t("preferences.shortcut.hint")}</small>
             </span>
             <ShortcutInput shortcut={options.shortcut} describedBy="recording-shortcut-hint"
               onChange={(value) => option("shortcut", value)} />
@@ -293,20 +310,21 @@ export default function App() {
           {options?.shortcutIssue && <p className="option-note">{options.shortcutIssue}</p>}
         </Group>
         <div className="settings-card">
-          <Toggle title="Start Automatically" description="Open Kap2 when you log in."
+          <Toggle title={t("preferences.openAtLogin")} description={t("preferences.openAtLogin.hint")}
             enabled={options?.loginStatus === "enabled" || options?.loginStatus === "requiresApproval"}
             disabled={!options || options.loginStatus === "unavailable"}
             onChange={(enabled) => option("openAtLogin", enabled)} />
           {options?.loginStatus === "requiresApproval" && <div className="option-row">
-            <span className="option-label">Approve Kap2 in Login Items.</span>
-            <button onClick={() => action("loginItems")}>Open System Settings</button>
+            <span className="option-label">{t("preferences.loginApproval")}</span>
+            <button onClick={() => action("loginItems")}>{t("permissions.openSettings")}</button>
           </div>}
-          {options?.loginStatus === "unavailable" && <p className="option-note">Login Items is unavailable for this build.</p>}
+          {options?.loginStatus === "unavailable" && <p className="option-note">{t("preferences.loginUnavailable")}</p>}
         </div>
       </section>
       <PluginPreferences active={section === "plugins"} navigation={pluginNavigation} />
       </div>
       </div>
     </main>
+    </AppLanguage.Provider>
   );
 }

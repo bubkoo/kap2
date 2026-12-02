@@ -4,8 +4,6 @@
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
-  <key>CFBundleLocalizations</key>
-  <array><string>en</string></array>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

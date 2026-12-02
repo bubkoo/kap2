@@ -9,22 +9,22 @@ enum RecordingPermission: String {
 
     var paneName: String {
         switch self {
-        case .screen: "Screen & System Audio Recording"
-        case .accessibility: "Accessibility"
+        case .screen: L10n.text("permissions.screenPane")
+        case .accessibility: L10n.text("permissions.accessibilityName")
         }
     }
 
     var heading: String {
         switch self {
-        case .screen: "Allow Screen Recording"
-        case .accessibility: "Allow Accessibility Access"
+        case .screen: L10n.text("permissions.screenTitle")
+        case .accessibility: L10n.text("permissions.accessibilityTitle")
         }
     }
 
     var name: String {
         switch self {
-        case .screen: "Screen Recording"
-        case .accessibility: "Accessibility"
+        case .screen: L10n.text("permissions.screenName")
+        case .accessibility: L10n.text("permissions.accessibilityName")
         }
     }
 
@@ -46,7 +46,7 @@ enum RecordingPermission: String {
 
 @MainActor
 private final class PermissionRequestRow: Kap2SurfaceStack {
-    let allow = NSButton(title: "Allow", target: nil, action: nil)
+    let allow = NSButton(title: L10n.text("permissions.allow"), target: nil, action: nil)
     private let outline = CAShapeLayer()
     private let complete: Bool
     private var detached = false
@@ -63,8 +63,8 @@ private final class PermissionRequestRow: Kap2SurfaceStack {
         let name = NSTextField(labelWithString: permission.name)
         name.font = .systemFont(ofSize: 13, weight: .semibold)
         let purpose = NSTextField(labelWithString: permission == .screen
-                                  ? "Capture areas, windows, and displays."
-                                  : "Bring selected windows forward.")
+                                  ? L10n.text("permissions.screenPurpose")
+                                  : L10n.text("permissions.accessibilityPurpose"))
         purpose.font = .systemFont(ofSize: 11)
         purpose.textColor = .secondaryLabelColor
         purpose.lineBreakMode = .byTruncatingTail
@@ -83,8 +83,8 @@ private final class PermissionRequestRow: Kap2SurfaceStack {
             .foregroundColor: NSColor.white,
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold)
         ])
-        allow.setAccessibilityLabel("Allow \(permission.name)")
-        let done = NSTextField(labelWithString: "Done ✓")
+        allow.setAccessibilityLabel(L10n.text("permissions.allowNamed", ["permission": permission.name]))
+        let done = NSTextField(labelWithString: L10n.text("permissions.done"))
         done.textColor = .secondaryLabelColor
         done.font = .systemFont(ofSize: 12, weight: .medium)
         done.alignment = .center
@@ -171,10 +171,10 @@ private final class PermissionDragCard: Kap2SurfaceStack, NSDraggingSource {
             icon.heightAnchor.constraint(equalToConstant: 26)
         ])
         style(cornerRadius: 11)
-        toolTip = "Drag Kap2 into System Settings"
+        toolTip = L10n.text("permissions.dragLabel")
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("Drag Kap2 into System Settings")
+        setAccessibilityLabel(L10n.text("permissions.dragLabel"))
     }
 
     required init?(coder: NSCoder) { nil }
@@ -244,14 +244,6 @@ private final class PermissionGuideBackButton: NSButton {
 private final class PermissionSettingsGuide: Kap2SurfaceStack {
     enum Direction: Equatable {
         case up, left, right
-
-        var destination: String {
-            switch self {
-            case .up: "above"
-            case .left: "on the left"
-            case .right: "on the right"
-            }
-        }
     }
 
     static let outerInset: CGFloat = 12
@@ -277,7 +269,7 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
         let destination = NSStackView(views: [indent, arrowSlot, prompt])
         destination.alignment = .centerY
         destination.spacing = 8
-        back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: "Back")?
+        back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: L10n.text("permissions.backButton"))?
             .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
         back.imagePosition = .imageOnly
         back.contentTintColor = .labelColor
@@ -286,8 +278,8 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
         back.layer?.cornerRadius = Self.backDiameter / 2
         updateBackSurface()
         back.keyEquivalent = "\u{1b}"
-        back.toolTip = "Back to permission instructions (Esc)"
-        back.setAccessibilityLabel("Back to permission instructions")
+        back.toolTip = L10n.text("permissions.backHelp")
+        back.setAccessibilityLabel(L10n.text("permissions.backLabel"))
         let source = NSStackView(views: [back, card])
         source.alignment = .centerY
         source.spacing = Self.backSpacing
@@ -355,7 +347,7 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
         direction = nil
         arrow.isHidden = true
         setArrowAnimating(false)
-        prompt.attributedStringValue = NSAttributedString(string: "Opening System Settings…", attributes: [
+        prompt.attributedStringValue = NSAttributedString(string: L10n.text("permissions.opening"), attributes: [
             .font: NSFont.systemFont(ofSize: 13)
         ])
     }
@@ -371,13 +363,18 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
         arrow.shadowPath = path
         arrow.isHidden = false
         CATransaction.commit()
-        let destination = "Drag Kap2 into the list \(direction.destination)"
-        let message = direction == .up ? "\(destination) to allow \(permission.name)." : destination
+        let message = switch direction {
+        case .up: L10n.text("permissions.drag.above", ["permission": permission.name])
+        case .left: L10n.text("permissions.drag.left")
+        case .right: L10n.text("permissions.drag.right")
+        }
         let styled = NSMutableAttributedString(string: message, attributes: [
             .font: NSFont.systemFont(ofSize: 13)
         ])
-        styled.addAttribute(.font, value: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                            range: (message as NSString).range(of: "Kap2"))
+        let appName = (message as NSString).range(of: "Kap2")
+        if appName.location != NSNotFound {
+            styled.addAttribute(.font, value: NSFont.systemFont(ofSize: 13, weight: .semibold), range: appName)
+        }
         prompt.attributedStringValue = styled
     }
 
@@ -521,9 +518,9 @@ final class PermissionHelpPanel: NSPanel {
             settings = row.allow
             let guide = PermissionSettingsGuide(card: PermissionDragCard(appURL: appURL), permission: recordingPermission)
             settingsGuide = guide
-            guideWindow = PermissionGuidePanel(content: guide, title: "\(recordingPermission.name) Permission Guide")
+            guideWindow = PermissionGuidePanel(content: guide, title: L10n.text("permissions.guideTitle", ["permission": recordingPermission.name]))
         } else {
-            settings = NSButton(title: "Open System Settings", target: nil, action: nil)
+            settings = NSButton(title: L10n.text("permissions.openSettings"), target: nil, action: nil)
             requestRow = nil
             settingsGuide = nil
             guideWindow = nil
@@ -541,12 +538,12 @@ final class PermissionHelpPanel: NSPanel {
 
         settings.tag = Choice.openSettings.rawValue
         settings.keyEquivalent = "\r"
-        let dismiss = NSButton(title: canContinueWithoutMicrophone ? "Cancel" : "Later", target: nil, action: nil)
+        let dismiss = NSButton(title: canContinueWithoutMicrophone ? L10n.text("common.cancel") : L10n.text("common.later"), target: nil, action: nil)
         dismiss.tag = Choice.dismiss.rawValue
         dismiss.keyEquivalent = "\u{1b}"
         var buttons = requestRow == nil ? [settings] : []
         if canContinueWithoutMicrophone {
-            let withoutMic = NSButton(title: "Continue Without Microphone", target: nil, action: nil)
+            let withoutMic = NSButton(title: L10n.text("permissions.continueWithoutMic"), target: nil, action: nil)
             withoutMic.tag = Choice.continueWithoutMicrophone.rawValue
             buttons.append(withoutMic)
         }
@@ -629,8 +626,8 @@ final class PermissionHelpPanel: NSPanel {
         guard !Task.isCancelled else { return false }
         if permission.isGranted { return true }
         let explanation = switch permission {
-        case .screen: "Allow access in System Settings to start a screen recording."
-        case .accessibility: "Allow access in System Settings to focus the window you choose."
+        case .screen: L10n.text("permissions.screenExplanation")
+        case .accessibility: L10n.text("permissions.accessibilityExplanation")
         }
         let panel = PermissionHelpPanel(heading: permission.heading, explanation: explanation,
                                         canContinueWithoutMicrophone: false, recordingPermission: permission)
@@ -704,7 +701,7 @@ final class PermissionHelpPanel: NSPanel {
             guideWindow.setFrame(CGRect(x: x, y: y, width: width, height: height), display: true)
             guideWindow.orderFrontRegardless()
         } else {
-            detail.stringValue = "Enable Kap2 in \(permission.paneName) in System Settings."
+            detail.stringValue = L10n.text("permissions.enableInSettings", ["pane": permission.paneName])
             resizeToFit()
         }
 
@@ -715,7 +712,7 @@ final class PermissionHelpPanel: NSPanel {
             guard !opened else { return }
             permission.clearScreenRequest()
             self.restoreInstructions(activate: true)
-            self.detail.stringValue = "Open Privacy & Security → \(permission.paneName) in System Settings."
+            self.detail.stringValue = L10n.text("permissions.settingsPath", ["pane": permission.paneName])
             self.resizeToFit()
         }
     }

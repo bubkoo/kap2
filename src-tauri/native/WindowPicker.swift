@@ -7,7 +7,7 @@ final class WindowPicker: NSWindowController, NSWindowDelegate, NSCollectionView
     private static let cardID = NSUserInterfaceItemIdentifier("WindowCard")
     private let grid = WindowGrid()
     private let scroll = NSScrollView()
-    private let message = NSTextField(labelWithString: "Loading Windows…")
+    private let message = NSTextField(labelWithString: L10n.text("window.loading"))
     private let chosenID: CGWindowID?
     private let complete: (SCWindow?) -> Void
     private var candidates: [SCWindow] = []
@@ -27,7 +27,7 @@ final class WindowPicker: NSWindowController, NSWindowDelegate, NSCollectionView
                           width: size.width, height: size.height)
         let panel = NSPanel(contentRect: rect, styleMask: [.titled, .closable], backing: .buffered, defer: false, screen: screen)
         super.init(window: panel)
-        setCenteredWindowTitle("Choose a Window to Record", on: panel)
+        setCenteredWindowTitle(L10n.text("window.choose"), on: panel)
         panel.level = level
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.backgroundColor = .windowBackgroundColor
@@ -82,7 +82,7 @@ final class WindowPicker: NSWindowController, NSWindowDelegate, NSCollectionView
                 let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
                 guard let self, !Task.isCancelled else { return }
                 candidates = content.windows.filter(WindowCaptureTarget.isRecordable)
-                message.stringValue = "No Windows Available"
+                message.stringValue = L10n.text("window.empty")
                 message.isHidden = !candidates.isEmpty
                 grid.reloadData()
                 if let chosenID, let index = candidates.firstIndex(where: { $0.windowID == chosenID }) {
@@ -90,7 +90,7 @@ final class WindowPicker: NSWindowController, NSWindowDelegate, NSCollectionView
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.message.stringValue = "Could Not Load Windows"
+                self?.message.stringValue = L10n.text("window.loadError")
             }
         }
     }
@@ -261,8 +261,8 @@ private final class WindowCard: NSButton {
 
     func configure(window: SCWindow, image: NSImage?, attempted: Bool) {
         let app = window.owningApplication
-        let name = app?.applicationName ?? "Window"
-        let title = window.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled Window"
+        let name = app?.applicationName ?? L10n.text("window.fallback")
+        let title = window.title.flatMap { $0.isEmpty ? nil : $0 } ?? L10n.text("window.untitled")
         appName.stringValue = name
         titleLabel.stringValue = title
         icon.image = app.flatMap { NSRunningApplication(processIdentifier: $0.processID)?.icon }
@@ -276,7 +276,7 @@ private final class WindowCard: NSButton {
     func showPreview(_ image: NSImage?, attempted: Bool) {
         preview.image = image
         placeholder.isHidden = image != nil
-        placeholder.stringValue = attempted ? "Preview Unavailable" : "Loading Preview…"
+        placeholder.stringValue = attempted ? L10n.text("window.previewUnavailable") : L10n.text("window.previewLoading")
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }

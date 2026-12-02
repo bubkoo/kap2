@@ -49,13 +49,13 @@ struct RecordingEntry: Codable, Identifiable {
     var edits: EditSettings?
 }
 
-enum LibraryError: LocalizedError {
+enum LibraryError: Kap2DisplayError {
     case unreadable, unsupported
 
-    var errorDescription: String? {
+    var localizationKey: String {
         switch self {
-        case .unreadable: "Video unavailable. Check its location and file permissions."
-        case .unsupported: "Please choose an MP4, MOV, or M4V video file."
+        case .unreadable: "history.error.unreadable"
+        case .unsupported: "history.error.format"
         }
     }
 }
@@ -99,7 +99,7 @@ final class RecordingLibrary {
             }
         } catch {
             loadError = error
-            lastError = "Could not load saved history. The existing settings file has been preserved. \(error.localizedDescription)"
+            lastError = L10n.text("history.recording.readError", ["detail": L10n.describe(error)])
         }
     }
 
@@ -240,7 +240,7 @@ final class RecordingLibrary {
     }
 
     func report(_ error: Error) {
-        lastError = "Could not save or load history settings. \(error.localizedDescription)"
+        lastError = L10n.text("history.recording.saveError", ["detail": L10n.describe(error)])
         NotificationCenter.default.post(name: Self.issue, object: self)
     }
 }

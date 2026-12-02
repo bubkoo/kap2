@@ -1,4 +1,5 @@
 import { useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useText, type MessageKey } from "./localization";
 
 export type RecordingShortcut = {
   code: string;
@@ -25,11 +26,17 @@ const namedKeys: Record<string, string> = {
   Quote: "'", Comma: ",", Period: ".", Slash: "/", Backslash: "\\", Backquote: String.fromCharCode(96),
 };
 
-function shortcutLabel(shortcut: RecordingShortcut): string {
+const keyMessages: Partial<Record<string, MessageKey>> = {
+  Space: "shortcut.space", Enter: "shortcut.enter", Backspace: "shortcut.backspace",
+  Delete: "shortcut.deleteForward", PageUp: "shortcut.pageUp", PageDown: "shortcut.pageDown",
+};
+
+function shortcutLabel(shortcut: RecordingShortcut, t: ReturnType<typeof useText>): string {
   const modifiers = (Object.keys(modifierSymbols) as Array<keyof typeof modifierSymbols>)
     .filter((key) => shortcut[key])
     .map((key) => modifierSymbols[key]);
-  const key = namedKeys[shortcut.code] ?? shortcut.code.replace(/^(Key|Digit)/, "");
+  const message = keyMessages[shortcut.code];
+  const key = message ? t(message) : namedKeys[shortcut.code] ?? shortcut.code.replace(/^(Key|Digit)/, "");
   return [...modifiers, key].join("");
 }
 
@@ -67,6 +74,7 @@ export default function ShortcutInput({ shortcut, describedBy, onChange }: {
   describedBy: string;
   onChange: (shortcut: RecordingShortcut) => void;
 }) {
+  const t = useText();
   const [capturing, setCapturing] = useState(false);
 
   function capture(event: KeyboardEvent<HTMLInputElement>) {
@@ -91,7 +99,7 @@ export default function ShortcutInput({ shortcut, describedBy, onChange }: {
     }
   }
 
-  return <input className="shortcut-input" type="text" readOnly value={capturing ? "" : shortcutLabel(shortcut)}
-    aria-label="Toggle Recording Shortcut" aria-describedby={describedBy} placeholder="Press keys…" onFocus={() => setCapturing(true)}
+  return <input className="shortcut-input" type="text" readOnly value={capturing ? "" : shortcutLabel(shortcut, t)}
+    aria-label={t("preferences.shortcut.label")} aria-describedby={describedBy} placeholder={t("preferences.shortcut.pressKeys")} onFocus={() => setCapturing(true)}
     onBlur={() => setCapturing(false)} onKeyDown={capture} onPaste={paste} />;
 }

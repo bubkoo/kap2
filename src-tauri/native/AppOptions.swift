@@ -19,6 +19,7 @@ final class AppOptions: NSObject {
     }
 
     private struct Snapshot: Encodable {
+        let language: String
         let showCursor: Bool
         let highlightClicks: Bool
         let captureFPS: Int
@@ -86,7 +87,7 @@ final class AppOptions: NSObject {
 
     func initializeShortcut() {
         do { try RecordingHotKey.shared.apply(shortcutsEnabled ? shortcut : nil) }
-        catch { shortcutIssue = error.localizedDescription }
+        catch { shortcutIssue = L10n.describe(error) }
     }
 
     func currentMicrophoneID() -> String? {
@@ -104,8 +105,8 @@ final class AppOptions: NSObject {
 
     func chooseExportFolder() {
         let panel = NSOpenPanel()
-        panel.title = "Choose Export Folder"
-        panel.prompt = "Choose"
+        panel.title = L10n.text("preferences.export.chooseFolder")
+        panel.prompt = L10n.text("common.choosePlain")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
@@ -127,13 +128,13 @@ final class AppOptions: NSObject {
                 try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             }
             guard NSWorkspace.shared.open(url) else { throw OptionError.unavailableFolder }
-        } catch { publish(issue: error.localizedDescription) }
+        } catch { publish(issue: L10n.describe(error)) }
     }
 
     func publish(issue: String? = nil) {
         guard let sendSnapshot else { return }
         let devices = MediaInputs.microphones.map { Microphone(id: $0.uniqueID, title: $0.localizedName) }
-        let snapshot = Snapshot(showCursor: showCursor, highlightClicks: highlightClicks, captureFPS: captureFPS,
+        let snapshot = Snapshot(language: L10n.language, showCursor: showCursor, highlightClicks: highlightClicks, captureFPS: captureFPS,
             recordingCountdown: recordingCountdown,
             microphoneID: microphoneID ?? "", microphones: devices, loopExports: loopExports, lossyGIF: lossyGIF,
             shortcutsEnabled: shortcutsEnabled,
@@ -180,7 +181,7 @@ final class AppOptions: NSObject {
                 throw OptionError.unsupportedValue
             }
             notify()
-        } catch { publish(issue: error.localizedDescription) }
+        } catch { publish(issue: L10n.describe(error)) }
     }
 
     private func notify() {
@@ -205,14 +206,14 @@ final class AppOptions: NSObject {
         }
     }
 
-    private enum OptionError: LocalizedError {
+    private enum OptionError: Kap2DisplayError {
         case unsupportedValue, unavailableFolder, unavailableMicrophone
 
-        var errorDescription: String? {
+        var localizationKey: String {
             switch self {
-            case .unsupportedValue: "This setting value is unsupported."
-            case .unavailableFolder: "The export folder is unavailable. Choose a folder you can access."
-            case .unavailableMicrophone: "This microphone is no longer connected."
+            case .unsupportedValue: "preferences.error.unsupported"
+            case .unavailableFolder: "preferences.error.folder"
+            case .unavailableMicrophone: "preferences.error.microphone"
             }
         }
     }
@@ -274,13 +275,13 @@ private enum LoginPreference {
         }
     }
 
-    private enum LoginError: LocalizedError {
+    private enum LoginError: Kap2DisplayError {
         case bundleRequired, conflict
 
-        var errorDescription: String? {
+        var localizationKey: String {
             switch self {
-            case .bundleRequired: "Open a packaged Kap2.app to enable startup."
-            case .conflict: "An existing startup file is using Kap2’s name."
+            case .bundleRequired: "preferences.error.loginBundle"
+            case .conflict: "preferences.error.loginConflict"
             }
         }
     }
