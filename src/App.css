@@ -175,6 +175,12 @@ main {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 165px;
 }
+
+@media (max-width: 540px) {
+  .frame-rate-options { width: 132px; }
+  .frame-rate-options .segment { padding-inline: 8px; }
+}
+
 .segment[aria-pressed="true"],
 .appearance-options input:checked + span {
   border-color: var(--outline);

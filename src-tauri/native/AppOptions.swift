@@ -9,7 +9,7 @@ final class AppOptions: NSObject {
     static let changed = Notification.Name("Kap2AppOptionsChanged")
 
     private enum Key: String {
-        case showCursor, highlightClicks, captureFPS, microphoneID, loopPlayback, loopExports, lossyGIF
+        case showCursor, highlightClicks, captureFPS, recordingCountdown, microphoneID, loopPlayback, loopExports, lossyGIF
         case shortcutsEnabled, shortcut, exportFolderPath, exportFolderBookmark
     }
 
@@ -22,6 +22,7 @@ final class AppOptions: NSObject {
         let showCursor: Bool
         let highlightClicks: Bool
         let captureFPS: Int
+        let recordingCountdown: Bool
         let microphoneID: String
         let microphones: [Microphone]
         let loopExports: Bool
@@ -42,6 +43,7 @@ final class AppOptions: NSObject {
         super.init()
         defaults.register(defaults: [
             Key.showCursor.rawValue: true, Key.captureFPS.rawValue: 30,
+            Key.recordingCountdown.rawValue: true,
             Key.loopPlayback.rawValue: true, Key.loopExports.rawValue: true, Key.shortcutsEnabled.rawValue: true
         ])
         let center = NotificationCenter.default
@@ -53,6 +55,7 @@ final class AppOptions: NSObject {
     var showCursor: Bool { defaults.bool(forKey: Key.showCursor.rawValue) }
     var highlightClicks: Bool { showCursor && defaults.bool(forKey: Key.highlightClicks.rawValue) }
     var captureFPS: Int { defaults.integer(forKey: Key.captureFPS.rawValue) == 60 ? 60 : 30 }
+    var recordingCountdown: Bool { defaults.bool(forKey: Key.recordingCountdown.rawValue) }
     var microphoneID: String? { defaults.string(forKey: Key.microphoneID.rawValue) }
     var loopPlayback: Bool {
         get { defaults.bool(forKey: Key.loopPlayback.rawValue) }
@@ -131,6 +134,7 @@ final class AppOptions: NSObject {
         guard let sendSnapshot else { return }
         let devices = MediaInputs.microphones.map { Microphone(id: $0.uniqueID, title: $0.localizedName) }
         let snapshot = Snapshot(showCursor: showCursor, highlightClicks: highlightClicks, captureFPS: captureFPS,
+            recordingCountdown: recordingCountdown,
             microphoneID: microphoneID ?? "", microphones: devices, loopExports: loopExports, lossyGIF: lossyGIF,
             shortcutsEnabled: shortcutsEnabled,
             shortcut: shortcut, shortcutIssue: shortcutIssue, exportFolder: (exportFolder.path as NSString).abbreviatingWithTildeInPath,
@@ -158,7 +162,7 @@ final class AppOptions: NSObject {
                 else { throw OptionError.unavailableMicrophone }
                 selectMicrophone(id.isEmpty ? nil : id, enable: false)
                 return
-            case "loopExports", "lossyGIF":
+            case "recordingCountdown", "loopExports", "lossyGIF":
                 defaults.set(try update.requireBool(), forKey: update.field)
             case "shortcutsEnabled":
                 let enabled = try update.requireBool()

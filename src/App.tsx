@@ -12,6 +12,7 @@ type AppOptions = {
   showCursor: boolean;
   highlightClicks: boolean;
   captureFPS: number;
+  recordingCountdown: boolean;
   microphoneID: string;
   microphones: { id: string; title: string }[];
   loopExports: boolean;
@@ -203,7 +204,10 @@ export default function App() {
       {error && <p className="preferences-error" role="alert">{error}</p>}
       <section className="settings-section" role="tabpanel" id="preferences-panel-recording"
         aria-labelledby="preferences-tab-recording" hidden={section !== "recording"}>
-        <Group title="Screen Capture">
+        <Group title="Capture">
+          <Toggle title="Recording Countdown" description="Wait 3 seconds before recording."
+            enabled={options?.recordingCountdown ?? true} disabled={!options}
+            onChange={(enabled) => option("recordingCountdown", enabled)} />
           <Toggle title="Show Cursor" enabled={options?.showCursor ?? true} disabled={!options}
             onChange={(enabled) => option("showCursor", enabled)} />
           <Toggle title="Highlight Clicks" enabled={options?.highlightClicks ?? false} disabled={!options?.showCursor}

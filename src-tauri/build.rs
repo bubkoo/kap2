@@ -17,6 +17,7 @@ fn main() {
         "native/CaptureTarget.swift",
         "native/AreaGeometry.swift",
         "native/RegionPicker.swift",
+        "native/RecordingCountdown.swift",
         "native/WindowPicker.swift",
         "native/WindowActivation.swift",
         "native/MediaInputs.swift",

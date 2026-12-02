@@ -119,6 +119,7 @@ final class Recorder {
     private var mediaPicker: MediaSourcePicker?
     private let recent = RecentCaptureTarget()
     private var preparation: Task<Void, Never>?
+    private var countdown: RecordingCountdown?
     private var committingSelection = false
     private var quitWhenSaved = false
 
@@ -126,6 +127,7 @@ final class Recorder {
 
     func toggleMenuRecording(option: Bool = false, shortcut: Bool = false) {
         captureLog.info("action=menu-toggle")
+        if countdown != nil { stop(); return }
         switch recordings.active?.phase {
         case .paused where !shortcut, .recording where option:
             togglePause()
@@ -190,14 +192,14 @@ final class Recorder {
                 self.showAlert("Recording target unavailable", detail: "Please select an available display or window.")
                 return
             }
-            self.confirmCapture(target, overlay: overlay)
+            self.confirmCapture(target, region: region, overlay: overlay)
         }
         self.picker = picker
         NSApp.activate(ignoringOtherApps: true)
         picker.show()
     }
 
-    private func confirmCapture(_ target: CaptureTarget, overlay: RecordingSelectionOverlay?) {
+    private func confirmCapture(_ target: CaptureTarget, region: CaptureRegion, overlay: RecordingSelectionOverlay?) {
         committingSelection = true
         preparation = Task {
             var pendingOverlay = overlay
@@ -217,7 +219,7 @@ final class Recorder {
                     kap2SetAudioPreferences(audio.rawValue)
                 }
             }
-            guard !Task.isCancelled, !recovery.isSaving else { return }
+            guard await waitForCountdown(region: region) else { return }
             start(.screen(target, audio), overlay: pendingOverlay)
             pendingOverlay = nil
         }
@@ -240,10 +242,21 @@ final class Recorder {
                     target.microphoneID = nil
                 }
             }
-            guard !Task.isCancelled, !recovery.isSaving else { return }
+            guard await waitForCountdown() else { return }
             start(.media(target))
         }
         publishState()
+    }
+
+    private func waitForCountdown(region: CaptureRegion? = nil) async -> Bool {
+        guard !Task.isCancelled, !recovery.isSaving else { return false }
+        guard AppOptions.shared.recordingCountdown else { return true }
+        let panel = RecordingCountdown(region: region) { [weak self] in self?.cancelPreparation() }
+        countdown = panel
+        defer { countdown = nil }
+        publishState()
+        let completed = await panel.wait()
+        return completed && !Task.isCancelled && !recovery.isSaving
     }
 
     private static func authorize(_ type: AVMediaType) async -> Bool {
@@ -355,7 +368,8 @@ final class Recorder {
             case .failed: .stopDelayed
             default: .ready
             }
-        } else if committingSelection { status = .starting }
+        } else if countdown != nil { status = .countingDown }
+        else if committingSelection { status = .starting }
         else if picker != nil || mediaPicker != nil || preparation != nil { status = .selecting }
         else { status = recovery.hasInterruptedRecordings || !recovery.loadIssues.isEmpty ? .recovery : .ready }
         RecorderMenu.shared.update(status)
@@ -408,7 +422,7 @@ final class Recorder {
     func dismissPicker() {
         if let picker { picker.finish(nil) }
         else if let mediaPicker { mediaPicker.close() }
-        else if !committingSelection { cancelPreparation() }
+        else if countdown != nil || !committingSelection { cancelPreparation() }
     }
     var recordedTimecode: String {
         let elapsed = (recordings.active?.elapsed ?? .zero).components

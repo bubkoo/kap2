@@ -2,7 +2,7 @@ import AppKit
 import AVFoundation
 
 enum RecorderStatus {
-    case ready, selecting, starting, recording, saving, paused, pausing, resuming, recovery,
+    case ready, selecting, countingDown, starting, recording, saving, paused, pausing, resuming, recovery,
          stopping, stopDelayed, saveDelayed, pauseDelayed, startDelayed
 }
 
@@ -73,6 +73,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         self.status = status
         let (symbol, label, help) = switch status {
         case .selecting: ("viewfinder", "Choosing Source", "Show Recording Controls")
+        case .countingDown: ("timer", "Recording Countdown", "Click to cancel recording.")
         case .starting: ("ellipsis.circle", "Starting", "Stop Recording")
         case .recording: ("stop.circle.fill", "Recording", "Click to stop. Option-click to pause.")
         case .saving: ("ellipsis.circle", "Saving", "View Recording Recovery")
@@ -194,6 +195,9 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             menu.addItem(item("USB Device…", .device))
             menu.addItem(.separator())
             addOptions(to: menu, applicationMenu: applicationMenu)
+        case .countingDown:
+            addStatusLabel(to: menu)
+            menu.addItem(item("Cancel Recording", .stop))
         case .starting, .pausing, .resuming, .pauseDelayed, .startDelayed:
             addStatusLabel(to: menu)
             menu.addItem(item("Stop Recording", .stop))
