@@ -116,6 +116,7 @@ unsafe extern "C" {
     fn kap2_run_command_line();
     fn kap2_initialize_recorder_menu(show_preferences: extern "C" fn());
     fn kap2_configure_preferences_titlebar(window: *mut c_void);
+    fn kap2_resize_preferences(height: f64);
     fn kap2_reopen(has_visible_windows: bool);
     fn kap2_restore_menu_bar_mode_if_idle();
     fn kap2_set_quit_callback(callback: extern "C" fn());
@@ -172,6 +173,16 @@ fn set_audio_preferences(app: tauri::AppHandle, source: i32, enabled: bool) -> R
         kap2_set_audio_preferences(next);
     })
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn resize_preferences(window: tauri::WebviewWindow, height: u32) -> Result<(), String> {
+    if window.label() != "main" || height == 0 {
+        return Err("Invalid preferences resize request".into());
+    }
+    window
+        .run_on_main_thread(move || unsafe { kap2_resize_preferences(f64::from(height)) })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -273,6 +284,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             audio_preferences,
             set_audio_preferences,
+            resize_preferences,
             request_app_options,
             update_app_option,
             app_options_action,

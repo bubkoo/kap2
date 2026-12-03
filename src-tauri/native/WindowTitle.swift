@@ -19,6 +19,57 @@ func kap2ConfigurePreferencesTitlebar(_ pointer: UnsafeMutableRawPointer) {
     window.contentMinSize = minimumContentSize
     window.contentMaxSize = maximumContentSize
     window.setFrame(frame, display: false)
+    PreferencesWindowHeight.shared.attach(to: window)
+}
+
+@_cdecl("kap2_resize_preferences")
+@MainActor
+func kap2ResizePreferences(_ contentHeight: Double) {
+    PreferencesWindowHeight.shared.update(contentHeight)
+}
+
+@MainActor
+private final class PreferencesWindowHeight: NSObject {
+    static let shared = PreferencesWindowHeight()
+    private weak var window: NSWindow?
+    private var contentHeight: CGFloat?
+
+    func attach(to window: NSWindow) {
+        self.window = window
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(displayChanged(_:)),
+                           name: NSWindow.didChangeScreenNotification, object: window)
+        center.addObserver(self, selector: #selector(displayChanged(_:)),
+                           name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    func update(_ height: CGFloat) {
+        contentHeight = height
+        fit()
+    }
+
+    @objc private func displayChanged(_ notification: Notification) { fit() }
+
+    private func fit() {
+        guard let window, let contentHeight, let content = window.contentView,
+              let screen = window.screen ?? NSScreen.main else { return }
+        let visible = screen.visibleFrame.insetBy(dx: 0, dy: 16)
+        let current = window.frame
+        // The overlay title bar is already part of the webview's measurement.
+        let chrome = current.height - content.bounds.height
+        let height = min(ceil(contentHeight + chrome), floor(visible.height))
+        let top = min(max(current.maxY, visible.minY + height), visible.maxY)
+        let fittedContentHeight = height - chrome
+
+        if window.contentMinSize.height != fittedContentHeight || window.contentMaxSize.height != fittedContentHeight {
+            // Clear the previous cap before locking the new height.
+            window.contentMaxSize.height = .greatestFiniteMagnitude
+            window.contentMinSize.height = fittedContentHeight
+            window.contentMaxSize.height = fittedContentHeight
+        }
+        let frame = NSRect(x: current.minX, y: top - height, width: current.width, height: height)
+        if frame != current { window.setFrame(frame, display: window.isVisible) }
+    }
 }
 
 @MainActor

@@ -20,6 +20,8 @@ final class AppOptions: NSObject {
 
     private struct Snapshot: Encodable {
         let language: String
+        let languagePreference: String
+        let languageRequiresRestart: Bool
         let showCursor: Bool
         let highlightClicks: Bool
         let captureFPS: Int
@@ -127,7 +129,9 @@ final class AppOptions: NSObject {
     func publish(issue: String? = nil) {
         guard let sendSnapshot else { return }
         let devices = MediaInputs.microphones.map { Microphone(id: $0.uniqueID, title: $0.localizedName) }
-        let snapshot = Snapshot(language: L10n.language, showCursor: showCursor, highlightClicks: highlightClicks, captureFPS: captureFPS,
+        let snapshot = Snapshot(language: L10n.language, languagePreference: L10n.languagePreference,
+            languageRequiresRestart: L10n.languageRequiresRestart, showCursor: showCursor,
+            highlightClicks: highlightClicks, captureFPS: captureFPS,
             recordingCountdown: recordingCountdown,
             microphoneID: microphoneID ?? "", microphones: devices, loopExports: loopExports, lossyGIF: lossyGIF,
             shortcutsEnabled: shortcutsEnabled,
@@ -142,6 +146,9 @@ final class AppOptions: NSObject {
         do {
             let update = try JSONDecoder().decode(OptionUpdate.self, from: payload)
             switch update.field {
+            case "languagePreference":
+                guard let language = update.string, L10n.setLanguagePreference(language)
+                else { throw OptionError.unsupportedValue }
             case "showCursor":
                 let enabled = try update.requireBool()
                 defaults.set(enabled, forKey: Key.showCursor.rawValue)

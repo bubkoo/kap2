@@ -11,6 +11,8 @@ type Section = "general" | "recording" | "export" | "plugins";
 
 type AppOptions = {
   language: string;
+  languagePreference: string;
+  languageRequiresRestart: boolean;
   showCursor: boolean;
   highlightClicks: boolean;
   captureFPS: number;
@@ -96,7 +98,9 @@ export default function App() {
   const [optionsFailed, setOptionsFailed] = useState(false);
   const language = resolveLanguage(options?.language);
   const t = translator(language);
+  const ready = options !== undefined || optionsFailed;
   const viewportRef = useRef<HTMLDivElement>(null);
+  const recordingPanelRef = useRef<HTMLElement>(null);
   const reportPreferenceError = useCallback(() => setError({ key: "preferences.error.load" }), []);
   const appearance = usePreference<Appearance>("appearance_preference", "appearance-changed", reportPreferenceError);
   const sources = usePreference<number>("audio_preferences", "audio-preferences-changed", reportPreferenceError);
@@ -104,6 +108,31 @@ export default function App() {
   useLayoutEffect(() => {
     viewportRef.current?.scrollTo(0, 0);
   }, [section]);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const recording = recordingPanelRef.current;
+    const panels = recording?.parentElement;
+    if (!viewport || !recording || !panels || !isTauri()) return;
+
+    let requestedHeight = 0;
+    const fit = () => {
+      const { paddingTop, paddingBottom } = getComputedStyle(panels);
+      const titlebarHeight = window.innerHeight - viewport.getBoundingClientRect().height;
+      const height = Math.ceil(titlebarHeight + recording.getBoundingClientRect().height
+        + Number.parseFloat(paddingTop) + Number.parseFloat(paddingBottom));
+      if (height === requestedHeight) return;
+      requestedHeight = height;
+      void invoke("resize_preferences", { height }).catch((error) => {
+        console.error("Could not fit the preferences window.", error);
+      });
+    };
+    const observer = new ResizeObserver(fit);
+    observer.observe(recording, { box: "border-box" });
+    observer.observe(viewport);
+    fit();
+    return () => observer.disconnect();
+  }, [ready]);
 
   useEffect(() => {
     let mounted = true;
@@ -198,7 +227,7 @@ export default function App() {
   const microphoneMissing = Boolean(options?.microphoneID &&
     !options.microphones.some((device) => device.id === options.microphoneID));
 
-  if (isTauri() && !options && !optionsFailed) return null;
+  if (isTauri() && !ready) return null;
 
   return (
     <AppLanguage.Provider value={language}>
@@ -219,8 +248,9 @@ export default function App() {
       <div className="settings-content" ref={viewportRef}>
       <div className="settings-panels">
       {error && <p className="preferences-error" role="alert">{"key" in error ? t(error.key) : error.message}</p>}
-      <section className="settings-section" role="tabpanel" id="preferences-panel-recording"
-        aria-labelledby="preferences-tab-recording" hidden={section !== "recording"}>
+      <section className="settings-section recording-panel" role="tabpanel" id="preferences-panel-recording"
+        ref={recordingPanelRef} aria-labelledby="preferences-tab-recording" hidden={section !== "recording"}
+        inert={section !== "recording"}>
         <Group title={t("preferences.capture")}>
           <Toggle title={t("recording.countdown")} description={t("preferences.countdown.hint")}
             enabled={options?.recordingCountdown ?? true} disabled={!options}
@@ -296,6 +326,22 @@ export default function App() {
               ))}
             </div>
           </div>
+          <label className="option-row">
+            <span className="option-label">
+              {t("preferences.language")}
+              {options?.languageRequiresRestart && <small id="app-language-restart" role="status">
+                {t("preferences.language.restart")}
+              </small>}
+            </span>
+            <select aria-label={t("preferences.language")} disabled={!options}
+              aria-describedby={options?.languageRequiresRestart ? "app-language-restart" : undefined}
+              value={options?.languagePreference ?? "system"}
+              onChange={(event) => option("languagePreference", event.currentTarget.value)}>
+              <option value="system">{t("preferences.language.system")}</option>
+              <option value="en" lang="en">English</option>
+              <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+            </select>
+          </label>
         </div>
         <Group title={t("preferences.shortcuts")}>
           <Toggle title={t("preferences.globalShortcut")} enabled={options?.shortcutsEnabled ?? true} disabled={!options}

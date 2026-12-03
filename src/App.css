@@ -124,16 +124,26 @@ main {
 }
 
 .settings-panels {
+  --settings-panel-inset: 20px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding: 8px 20px 20px;
+  padding: 8px var(--settings-panel-inset) var(--settings-panel-inset);
+  position: relative;
 }
 
 .settings-panels:has(.plugins-panel:not([hidden]) > .plugin-list) { height: 100%; }
 .settings-section { display: grid; gap: 13px; align-content: start; }
 .settings-section.plugins-panel { display: flex; }
 .settings-section[hidden] { display: none; }
+.recording-panel[hidden] {
+  /* Measure it above the scrollable content when another tab is active. */
+  display: grid;
+  position: absolute;
+  inset-block-end: 100%;
+  inset-inline: var(--settings-panel-inset);
+  visibility: hidden;
+}
 .settings-content .preferences-error { flex: none; margin-bottom: 12px; }
 
 .settings-group { display: grid; gap: 5px; min-width: 0; }

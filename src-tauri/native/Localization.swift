@@ -10,6 +10,8 @@ extension Kap2DisplayError {
 
 enum L10n {
     private static let english = "en"
+    private static let system = "system"
+    private static let preferenceKey = "languagePreference"
     private static let bundles: [String: Bundle] = {
         let main = Bundle.main
         let directories = [main.resourceURL, main.executableURL?.deletingLastPathComponent()].compactMap { $0 }
@@ -24,9 +26,35 @@ enum L10n {
         return [:]
     }()
 
-    static let language = Bundle.main.preferredLocalizations.first { bundles[$0] != nil }
+    private static let systemLanguage = Bundle.main.preferredLocalizations.first { bundles[$0] != nil }
         ?? Bundle.preferredLocalizations(from: bundles.keys.sorted()).first
         ?? english
+    static let language = nextLanguage
+
+    static var languagePreference: String {
+        guard let value = UserDefaults.standard.string(forKey: preferenceKey), bundles[value] != nil else {
+            return system
+        }
+        return value
+    }
+
+    static var languageRequiresRestart: Bool { nextLanguage != language }
+
+    private static var nextLanguage: String {
+        let preferred = languagePreference
+        return preferred == system ? systemLanguage : preferred
+    }
+
+    static func setLanguagePreference(_ preference: String) -> Bool {
+        guard preference == system || bundles[preference] != nil else { return false }
+        _ = language // Keep the active language fixed until the next launch.
+        if preference == system {
+            UserDefaults.standard.removeObject(forKey: preferenceKey)
+        } else {
+            UserDefaults.standard.set(preference, forKey: preferenceKey)
+        }
+        return true
+    }
 
     static func text(_ key: String, _ arguments: [String: String] = [:]) -> String {
         render(key, language: language, arguments)
