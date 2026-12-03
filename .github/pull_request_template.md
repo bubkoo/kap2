@@ -1,7 +1,7 @@
-## 动机与改动
+## Motivation and changes
 
-<!-- 写用户要解决的问题、改后的行为和相关 Issue。长期设计决定链接到仓库文档。 -->
+<!-- Explain the user problem, the resulting behavior, and any related issues. Link to repository documentation for lasting design decisions. -->
 
-## 验证
+## Verification
 
-<!-- 写实际运行的命令、结果，以及适用时的验收环境和 App 版本。注明仍待验证的用户场景。 -->
+<!-- List the commands you ran and their results. Include the test environment and app version where relevant, along with any user scenarios still to verify. -->

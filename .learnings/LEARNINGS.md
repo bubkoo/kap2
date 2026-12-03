@@ -317,7 +317,7 @@ Keep the capture target bound to the window ID and application process. When rep
 - Revalidation: Repeat with a target behind a sibling and collect a stream trace when the black tail occurs
 - Validation: verified window identity and preview fallback, intermittent black-frame trigger unresolved
 - Last-Validated: 2026-12-03
-- Evidence: [upstream validation](../docs/upstream-validation.md#窗口预览与录制复测)
+- Evidence: [upstream validation](../docs/upstream-validation.md#window-preview-and-recording-retest)
 
 ## [LRN-20261203-010] best_practice
 

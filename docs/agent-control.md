@@ -1,43 +1,43 @@
-# Kap2 Agent 调用指南
+# Kap2 Agent Control Guide
 
-Kap2 提供本机窗口枚举、1–60 秒窗口视频录制，以及 MP4 和 GIF 的时间裁剪导出。CLI 与 MCP 使用同一个 App 可执行文件。区域、全屏、相机、USB 设备与其他导出格式可在桌面操作。
+Kap2 can list local windows, record a window for 1–60 seconds, and export a time range as MP4 or GIF. The CLI and MCP use the same app executable. Use the desktop app to record regions, displays, cameras, or USB devices, or to export in other formats.
 
-## 启用和探测
+## Enable access and discover commands
 
-1. 安装 Kap2，在菜单栏菜单勾选 **Allow Local Agent Access**。该开关默认关闭。
-2. 在 macOS **隐私与安全性 → 屏幕与系统音频录制**中授权 Kap2，按系统提示重新打开 App。
-3. 使用同一个 macOS 用户运行命令或启动 MCP。第一次执行需要桌面服务的请求时，Kap2 可以自动打开菜单栏实例。
+1. Install Kap2 and enable **Allow Local Agent Access** in its menu bar menu. It is off by default.
+2. Grant Kap2 access in macOS **Privacy & Security → Screen & System Audio Recording**, then reopen the app if prompted.
+3. Run commands or start MCP under the same macOS account. Kap2 can start its menu bar instance on the first request that needs the desktop service.
 
 ~~~sh
 kap2=/Applications/Kap2.app/Contents/MacOS/kap2
 "$kap2" schema --json
 ~~~
 
-`schema` 可在授予权限前调用。它输出 `schema_version` 和 `commands`。每项包含 CLI 命令名 `command`、用法 `usage`，以及与 MCP `tools/list` 一致的 `mcp` 工具描述和输入 Schema。
+`schema` works before access is granted. It returns `schema_version` and `commands`. Each entry includes the CLI command name (`command`), its `usage`, and the `mcp` tool description and input schema returned by MCP `tools/list`.
 
-## CLI 工作流
+## CLI workflow
 
 ~~~sh
 "$kap2" targets --json
 ~~~
 
-从结果选择要录制窗口的 `target_id`，填入 `target_id` 变量，再执行录制。窗口 ID 通常有效 2 分钟，窗口关闭或改变时重新枚举。
+Set `target_id` to the ID of the window you want to record. Window IDs typically expire after two minutes. List windows again if a window closes or changes.
 
 ~~~sh
 "$kap2" record --target "$target_id" --duration 15s --json
 ~~~
 
-默认等待到原片保存。取返回 JSON 的 `path` 读取 MP4，或把 `asset_id` 填入下方变量，导出原片第 1 到第 4 秒。
+The command waits for the original to be saved by default. Open the MP4 at `path` in the JSON response, or use the returned `asset_id` below to export from the 1-second mark to the 4-second mark.
 
 ~~~sh
 "$kap2" export --asset "$asset_id" --format mp4 --start-ms 1000 --end-ms 4000 --json
 ~~~
 
-转换后的文件在 `~/Movies/Kap2/Exports`。读取命令返回的 `path` 取得实际位置。省略 `--start-ms` 从头开始，省略 `--end-ms` 到原片末尾。
+Exports go to `~/Movies/Kap2/Exports`. Read `path` from the response for the exact location. Omit `--start-ms` to start at the beginning and `--end-ms` to export through the end.
 
-## MCP 配置和工具
+## MCP configuration and tools
 
-Codex 用 `codex mcp add kap2 -- /Applications/Kap2.app/Contents/MacOS/kap2 --mcp` 添加服务，再开一个会话。接受 `mcpServers` 配置的客户端可使用以下 JSON。
+To register the server with Codex, run `codex mcp add kap2 -- /Applications/Kap2.app/Contents/MacOS/kap2 --mcp` and open a new session. Clients that accept an `mcpServers` configuration can use this JSON.
 
 ~~~json
 {
@@ -50,32 +50,32 @@ Codex 用 `codex mcp add kap2 -- /Applications/Kap2.app/Contents/MacOS/kap2 --mc
 }
 ~~~
 
-从旧版迁移时，把 command 改为 App 的主可执行文件，把参数改为 `--mcp`。
+When migrating from an older version, point `command` at the main app executable and set the arguments to `--mcp`.
 
-| 操作 | CLI | MCP 工具 |
+| Operation | CLI | MCP tool |
 | --- | --- | --- |
-| 列出窗口 | `targets` | `kap2_list_windows` |
-| 开始录制 | `record` | `kap2_start_recording` |
-| 查询录制 | `recording RECORDING_ID` | `kap2_get_recording` |
-| 提前停止并保存 | `stop RECORDING_ID` | `kap2_stop_recording` |
-| 开始导出 | `export` | `kap2_export_asset` |
-| 查询导出 | `export-status JOB_ID` | `kap2_get_export` |
-| 取消导出 | `cancel-export JOB_ID` | `kap2_cancel_export` |
+| List windows | `targets` | `kap2_list_windows` |
+| Start recording | `record` | `kap2_start_recording` |
+| Get recording status | `recording RECORDING_ID` | `kap2_get_recording` |
+| Stop early and save | `stop RECORDING_ID` | `kap2_stop_recording` |
+| Start export | `export` | `kap2_export_asset` |
+| Get export status | `export-status JOB_ID` | `kap2_get_export` |
+| Cancel export | `cancel-export JOB_ID` | `kap2_cancel_export` |
 
-MCP 的开始录制和开始导出会立即返回任务。读取 `structuredContent.targets`、`structuredContent.recording` 或 `structuredContent.export`，并用 `recording_id` 或 `job_id` 查询。有文件可用时会返回 `path`。CLI 的任务查询直接返回任务对象。
+MCP returns a job immediately when recording or export starts. Read `structuredContent.targets`, `structuredContent.recording`, or `structuredContent.export` as appropriate, and use `recording_id` or `job_id` to query the job. Results include `path` when a file is available. CLI status queries return the job object directly.
 
-## 状态、重试和错误
+## Status, retries, and errors
 
-- CLI 的 `record` 和 `export` 可加 `--no-wait` 立即获得 ID。录制终态为 `saved`、`failed` 或 `interrupted`。导出终态为 `completed`、`canceled`、`failed` 或 `interrupted`。等待超时后继续查询同一个 ID。
-- 请求发出前可生成 UUID，通过 CLI 的 `--request-id` 或 MCP 的 `request_id` 提供。用相同 ID 和相同参数重试会返回已有任务。用同一 ID 发不同参数会返回 `REQUEST_CONFLICT`。
-- 程序化处理时读取错误对象的 `error.code` 或任务里的 `error_code`。MCP 的错误对象在 `structuredContent.error`。CLI 的命令错误会返回非零退出码和 JSON。
+- Use `--no-wait` with CLI `record` and `export` to get an ID immediately. Recording ends in `saved`, `failed`, or `interrupted`. Export ends in `completed`, `canceled`, `failed`, or `interrupted`. If waiting times out, continue querying the same ID.
+- Generate a UUID before making the request and pass it as `--request-id` in the CLI or `request_id` in MCP. Retrying with the same ID and parameters returns the existing job. Reusing the ID with different parameters returns `REQUEST_CONFLICT`.
+- For automated handling, read `error.code` from the error object or `error_code` from the job. MCP puts the error object in `structuredContent.error`. CLI command errors return JSON and a nonzero exit status.
 
-| 错误码 | 处理 |
+| Error code | What to do |
 | --- | --- |
-| `AGENT_ACCESS_DISABLED` | 在 Kap2 菜单中开启 **Allow Local Agent Access**。 |
-| `PERMISSION_REQUIRED` | 检查已安装的 Kap2 是否有录屏权限。 |
-| `APP_UNAVAILABLE`、`CONNECTION_FAILED` | 确认本机桌面实例可以启动，随后使用相同请求 ID 重试。 |
-| `TARGET_UNAVAILABLE` | 重新枚举窗口并选择对应目标。 |
-| `BUSY` | 等待桌面录制、保存或当前 Agent 导出结束，再重试。 |
-| `INDEX_PENDING` | 可读取已经保存的 `path`。需要导出时再查询是否已有 `asset_id`。 |
-| `INVALID_RANGE` | 使用整数毫秒，确保范围位于原片时长内且结束晚于起点。 |
+| `AGENT_ACCESS_DISABLED` | Enable **Allow Local Agent Access** in the Kap2 menu. |
+| `PERMISSION_REQUIRED` | Check screen recording access for the installed copy of Kap2. |
+| `APP_UNAVAILABLE`, `CONNECTION_FAILED` | Confirm that the desktop app can launch, then retry with the same request ID. |
+| `TARGET_UNAVAILABLE` | List windows again and select the corresponding target. |
+| `BUSY` | Wait for desktop recording, saving, or the current Agent export to finish, then retry. |
+| `INDEX_PENDING` | Read the saved file at `path`. For export, query again to see whether `asset_id` is available. |
+| `INVALID_RANGE` | Use whole milliseconds within the source duration, with the end after the start. |
