@@ -31,7 +31,11 @@ final class RecordingService {
         case discarded
     }
 
-    let recovery = RecordingRecovery()
+    typealias CaptureStarter = (UUID, UUID, URL) throws -> Void
+
+    let recovery: RecordingRecovery
+    let recordingsDirectory: URL
+    private let captureStarter: CaptureStarter?
     var onEvent: ((Event) -> Void)?
     private var session: Session?
     private var pluginCleanup: Task<Void, Never>?
@@ -41,7 +45,17 @@ final class RecordingService {
         session.map { Activity(id: $0.id, phase: $0.phase, delayed: $0.delayed, elapsed: $0.elapsed, frameRate: $0.frameRate) }
     }
 
-    var recordingsDirectory: URL { RecordingLibrary.recordingsDirectory }
+    init() {
+        recovery = RecordingRecovery()
+        recordingsDirectory = RecordingLibrary.recordingsDirectory
+        captureStarter = nil
+    }
+
+    init(recovery: RecordingRecovery, recordingsDirectory: URL, captureStarter: @escaping CaptureStarter) {
+        self.recovery = recovery
+        self.recordingsDirectory = recordingsDirectory
+        self.captureStarter = captureStarter
+    }
 
     @discardableResult
     func start(_ source: RecordingSource, id: UUID = UUID(), automation: AutomationRecording? = nil) throws -> UUID {
@@ -74,6 +88,7 @@ final class RecordingService {
         onEvent?(.changed)
         watchTransition(session, segment: segment)
         session.startTask = Task {
+            guard self.session === session, session.segment === segment, !session.isClosing else { return }
             do {
                 try await startCapture(session, segment: segment)
             } catch {
@@ -84,6 +99,17 @@ final class RecordingService {
     }
 
     private func startCapture(_ session: Session, segment: CaptureSegment) async throws {
+        if let captureStarter {
+            let url = try recovery.beginPart(session.id)
+            segment.url = url
+            segment.completion.outputPending = true
+            do { try captureStarter(session.id, segment.id, url) }
+            catch {
+                segment.completion.outputPending = false
+                throw error
+            }
+            return
+        }
         switch session.source {
         case let .screen(target, audio):
             try await startScreenCapture(session, segment: segment, target: target, audio: audio)

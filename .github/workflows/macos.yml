@@ -2,7 +2,7 @@ name: macOS
 
 on:
   push:
-    branches: [main, 'kap2/**']
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -46,41 +46,28 @@ jobs:
             src-tauri/native/{Localization,RecordingLibrary}.swift scripts/verify-history.swift \
             -o "$history_test/verify-history"
           "$history_test/verify-history"
+      - name: Generate an audio and video fixture
+        run: |
           ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=s=960x540:r=30' \
-            -t 8 -c:v libx264 -preset ultrafast "$history_test/fixture.mp4"
+            -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
+            -t 8 -c:v libx264 -preset ultrafast -c:a aac "$RUNNER_TEMP/fixture.mp4"
+      - name: Verify recording state and Agent authorization
+        env:
+          KAP2_TEST_MEDIA: ${{ runner.temp }}/fixture.mp4
+        run: xcrun swift test --package-path src-tauri --disable-xctest
+      - name: Verify successful and canceled exports
+        run: |
           xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
-            src-tauri/native/{Localization,VideoExport,VideoPreview,ExternalTool}.swift scripts/verify-export-cancel.swift \
-            -o "$history_test/verify-export-cancel"
-          "$history_test/verify-export-cancel" "$history_test"
+            src-tauri/native/{Localization,VideoExport,VideoPreview,ExternalTool}.swift scripts/verify-export.swift \
+            -o "$RUNNER_TEMP/verify-export"
+          "$RUNNER_TEMP/verify-export" "$RUNNER_TEMP"
+          python3 scripts/verify-export-output.py "$RUNNER_TEMP/cropped.mp4"
       - name: Build and inspect the Apple Silicon installer
         run: bash scripts/package-macos.sh preview
       - name: Verify bundled language selection and fallback
         run: python3 scripts/verify-localizations.py src-tauri/target/release/bundle/macos/kap2.app
-      - name: Verify a fresh app launch
-        run: |
-          app="$RUNNER_TEMP/Kap2.app"
-          ditto src-tauri/target/release/bundle/macos/kap2.app "$app"
-          open -n "$app"
-          xcrun swift - "$app" <<'SWIFT'
-          import AppKit
-          let path = URL(filePath: CommandLine.arguments[1]).resolvingSymlinksInPath().path
-          let deadline = Date().addingTimeInterval(15)
-          var launched: NSRunningApplication?
-          while Date() < deadline {
-              launched = NSRunningApplication.runningApplications(withBundleIdentifier: "com.bubkoo.kap2").first {
-                  $0.bundleURL?.resolvingSymlinksInPath().path == path && $0.isFinishedLaunching
-              }
-              if launched != nil { break }
-              Thread.sleep(forTimeInterval: 0.25)
-          }
-          guard let launched else { fatalError("Kap2 did not finish launching") }
-          Thread.sleep(forTimeInterval: 1)
-          precondition(!launched.isTerminated, "Kap2 exited after launching")
-          print("Kap2 launched from a fresh installation")
-          _ = launched.terminate()
-          SWIFT
-      - name: Verify the bundled command line and MCP
-        run: node scripts/verify-agent-control.mjs "$RUNNER_TEMP/Kap2.app/Contents/MacOS/kap2"
+      - name: Install from the DMG and verify launch and Agent Access
+        run: bash scripts/verify-dmg-install.sh agent "$RUNNER_TEMP/fixture.mp4"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Kap2-macOS-arm64-preview
@@ -129,6 +116,8 @@ jobs:
           printf '%s' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
           unset APPLE_API_KEY_P8
           bash scripts/package-macos.sh release
+      - name: Install and launch the signed DMG
+        run: bash scripts/verify-dmg-install.sh
       - name: Publish the private GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
