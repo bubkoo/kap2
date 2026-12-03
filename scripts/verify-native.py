@@ -62,6 +62,31 @@ def verify_ffmpeg_launch_fallback(work, exporter):
         run("ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", work / name, "-f", "null", "-")
 
 
+def verify_multitrack_audio_export(work, exporter):
+    run("ffmpeg", "-v", "error", "-nostdin", "-i", work / "fixture.mp4",
+        "-f", "lavfi", "-i", "sine=frequency=1370:sample_rate=48000",
+        "-map", "0:v:0", "-map", "0:a:0", "-map", "1:a:0",
+        "-t", "1", "-c:v", "copy", "-c:a", "aac", work / "multi-audio.mp4")
+    run(exporter, work, "--multi-audio")
+
+    for format, extension in (("av1", "mp4"), ("webm", "webm")):
+        for mute in (False, True):
+            suffix = "-muted" if mute else ""
+            output = work / f"multi-audio-{format}{suffix}.{extension}"
+            streams = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                 "-of", "csv=p=0", output], text=True, timeout=15,
+            ).splitlines()
+            assert len(streams) == 2, (output.name, streams)
+            for index in streams:
+                pcm = subprocess.check_output(
+                    ["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", output,
+                     "-map", f"0:{index}", "-f", "s16le", "-"], timeout=15,
+                )
+                assert pcm and any(pcm) != mute, (output.name, index)
+    print("PASS AV1 and WebM retained both audio tracks and muted both on request")
+
+
 def verify_window_flow(work, fixture):
     app = work / "Kap2 Window Check.app"
     binary = app / "Contents" / "MacOS" / "verify-window-flow"
@@ -136,6 +161,7 @@ def main():
         exporter = run_swift_check(work, "verify-export", "Localization", "VideoExport", "VideoPreview", "ExternalTool")
         verify_av1_fallback(work, exporter)
         verify_ffmpeg_launch_fallback(work, exporter)
+        verify_multitrack_audio_export(work, exporter)
         run("python3", "scripts/verify-export-output.py", work / "cropped.mp4")
         if args.desktop_windows:
             verify_window_flow(work, fixture)

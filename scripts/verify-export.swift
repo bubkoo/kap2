@@ -29,6 +29,21 @@ struct VerifyExport {
             print("PASS WebM and APNG export used the next FFmpeg after a launch failure")
             return
         }
+        if CommandLine.arguments.contains("--multi-audio") {
+            let source = directory.appending(path: "multi-audio.mp4")
+            let range = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
+            let size = ExportSize(width: 128, height: 72)
+            for format: VideoExport in [.av1, .webm] {
+                let name = "multi-audio-" + format.rawValue
+                for mute in [false, true] {
+                    let file = name + (mute ? "-muted" : "")
+                    let output = directory.appending(path: file).appendingPathExtension(format.fileExtension)
+                    try await format.write(source: source, destination: output, range: range,
+                                           muteAudio: mute, size: size, fps: 12)
+                }
+            }
+            return
+        }
         let cropped = directory.appending(path: "cropped.mp4")
         var mp4Progress: [VideoExport.ProgressUpdate] = []
         try await VideoExport.mp4.write(source: source, destination: cropped,

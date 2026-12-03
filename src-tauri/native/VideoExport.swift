@@ -167,7 +167,7 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
                          "-vf", filters.joined(separator: ",")]
         if isAnimatedImage { arguments += ["-an"] }
         else {
-            arguments += ["-map", "0:a:0?"]
+            arguments += ["-map", "0:a?"]
             if muteAudio { arguments += ["-af", "volume=0"] }
         }
         switch self {
