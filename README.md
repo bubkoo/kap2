@@ -149,3 +149,9 @@ python3 scripts/verify-export-output.py "$test_dir/cropped.mp4"
 ~~~
 
 After building the preview DMG, run `bash scripts/verify-dmg-install.sh` with Kap2 closed. The script copies the app from the DMG, detaches the image and launches the installed copy. On a dedicated macOS account with no existing Agent Access preference, pass `agent "$test_dir/fixture.mp4"` to also verify default denial, authorization and revocation through the bundled CLI and MCP server.
+
+### Private preview releases
+
+Open the **macOS** workflow in GitHub Actions and select **Run workflow**. Enable **Publish the validated DMG as a private prerelease** and enter the version from `src-tauri/tauri.conf.json`. Select `main` for routine distribution. A dispatch on a feature branch can exercise the same pipeline before merge.
+
+The workflow publishes the DMG that passed install, launch, and CLI/MCP Agent Access checks. Tags use `v<version>-preview.<run-id>`, so previews do not consume the stable version tag. The workflow only publishes while the repository is private. Previews use an ad hoc signature and may encounter Gatekeeper on first launch after download.

@@ -6,6 +6,14 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish_preview:
+        description: Publish the validated DMG as a private prerelease
+        type: boolean
+        default: false
+      version:
+        description: App version for the prerelease (for example, 0.1.0)
+        type: string
 
 permissions:
   contents: read
@@ -18,10 +26,24 @@ jobs:
   validate:
     runs-on: macos-15
     timeout-minutes: 40
+    outputs:
+      preview_tag: ${{ steps.preview.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Validate the prerelease version
+        id: preview
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_preview
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          version=$(plutil -extract version raw -o - src-tauri/tauri.conf.json)
+          if [[ ! "$REQUESTED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$REQUESTED_VERSION" != "$version" ]]; then
+            echo "The requested version must match the app version ($version)." >&2
+            exit 1
+          fi
+          echo "tag=v$version-preview.$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22.17.0'
@@ -73,6 +95,60 @@ jobs:
           name: Kap2-macOS-arm64-preview
           path: src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+  publish-preview:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_preview
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PREVIEW_TAG: ${{ needs.validate.outputs.preview_tag }}
+    steps:
+      - name: Download the validated DMG
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name Kap2-macOS-arm64-preview --dir validated-preview
+      - name: Publish and verify the private prerelease
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" == true ]]
+          [[ "$PREVIEW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+$ ]]
+          shopt -s nullglob
+          files=(validated-preview/*.dmg)
+          [[ ${#files[@]} -eq 1 ]]
+          dmg=${files[0]}
+
+          ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$PREVIEW_TAG"
+          if ! target=$(gh api "$ref" --jq .object.sha); then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f ref="refs/tags/$PREVIEW_TAG" -f sha="$GITHUB_SHA" >/dev/null
+            target=$(gh api "$ref" --jq .object.sha)
+          fi
+          [[ "$target" == "$GITHUB_SHA" ]]
+
+          if ! draft=$(gh release view "$PREVIEW_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            gh release create "$PREVIEW_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
+              --title "Kap2 $PREVIEW_TAG" --notes "Apple Silicon preview with an ad hoc signature. This build has no Apple notarization and macOS may block first launch after download.
+
+          CI verified installation from this DMG, app launch, and Agent Access through the bundled CLI and MCP.
+
+          Build and test logs: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            draft=true
+          fi
+          if [[ "$draft" == true ]]; then
+            gh release upload "$PREVIEW_TAG" "$dmg" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$PREVIEW_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          fi
+
+          gh release download "$PREVIEW_TAG" --repo "$GITHUB_REPOSITORY" --pattern "${dmg##*/}" --dir published-preview
+          cmp "$dmg" "published-preview/${dmg##*/}"
+          gh release view "$PREVIEW_TAG" --repo "$GITHUB_REPOSITORY" --json url,isPrerelease,isDraft \
+            --jq 'if .isPrerelease and (.isDraft | not) then .url else error("Expected a published prerelease") end' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
   release:
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
