@@ -27,7 +27,7 @@ enum ExternalTool {
     }
 
     static func run(_ executable: URL, arguments: [String], input: Data? = nil,
-                    directory: URL? = nil) async throws -> Data {
+                    directory: URL? = nil, fallbackExecutables: [URL] = []) async throws -> Data {
         let files = FileManager.default
         let workspace = files.temporaryDirectory.appending(path: "Kap2-tool-\(UUID().uuidString)")
         try files.createDirectory(at: workspace, withIntermediateDirectories: false,
@@ -46,28 +46,41 @@ enum ExternalTool {
         let suppliedInput = try FileHandle(forReadingFrom: stdin)
         defer { try? suppliedInput.close() }
 
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        process.currentDirectoryURL = directory
-        process.standardInput = suppliedInput
-        process.standardOutput = output
-        process.standardError = errors
-        process.environment = environment()
+        var firstLaunchError: (any Error)?
+        for candidate in [executable] + fallbackExecutables {
+            try Task.checkCancellation()
+            let process = Process()
+            process.executableURL = candidate
+            process.arguments = arguments
+            process.currentDirectoryURL = directory
+            process.standardInput = suppliedInput
+            process.standardOutput = output
+            process.standardError = errors
+            process.environment = environment()
 
-        let running = ToolRun(process)
-        let status = try await withTaskCancellationHandler {
-            try await running.wait()
-        } onCancel: {
-            running.cancel()
+            let running = ToolRun(process)
+            let status: Int32
+            do {
+                status = try await withTaskCancellationHandler {
+                    try await running.wait()
+                } onCancel: {
+                    running.cancel()
+                }
+            } catch {
+                // No process started, so the next candidate can use the same input and output.
+                try Task.checkCancellation()
+                if firstLaunchError == nil { firstLaunchError = error }
+                continue
+            }
+            try Task.checkCancellation()
+            guard status == 0 else {
+                let log = (try? Data(contentsOf: stderr).suffix(4096)) ?? Data()
+                let detail = String(decoding: log, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                throw ToolFailure(name: candidate.lastPathComponent, detail: detail)
+            }
+            return try Data(contentsOf: stdout)
         }
-        try Task.checkCancellation()
-        guard status == 0 else {
-            let log = (try? Data(contentsOf: stderr).suffix(4096)) ?? Data()
-            let detail = String(decoding: log, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            throw ToolFailure(name: executable.lastPathComponent, detail: detail)
-        }
-        return try Data(contentsOf: stdout)
+        throw firstLaunchError ?? POSIXError(.ENOENT)
     }
 }
 

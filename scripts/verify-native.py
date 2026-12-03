@@ -1,11 +1,13 @@
 """Run the native regressions with isolated media and history fixtures."""
 
 import argparse
+import errno
 import os
 import platform
 import plistlib
 import shlex
 import shutil
+import struct
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,6 +39,27 @@ def verify_av1_fallback(work, exporter):
     path = os.pathsep.join((str(shadow), os.environ.get("PATH", "")))
     run(exporter, work, "--av1-fallback", env=dict(os.environ, PATH=path))
     run("ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", work / "av1-fallback.mp4", "-f", "null", "-")
+
+
+def verify_ffmpeg_launch_fallback(work, exporter):
+    shadow = work / "ffmpeg-with-unsupported-cpu"
+    shadow.mkdir()
+    ffmpeg = shadow / "ffmpeg"
+    # A PowerPC Mach-O triggers EBADARCH even when Rosetta can run Intel executables.
+    ffmpeg.write_bytes(struct.pack("<IiiIIIII", 0xFEEDFACF, 0x01000012, 0, 2, 0, 0, 0, 0))
+    ffmpeg.chmod(0o700)
+    try:
+        subprocess.run([ffmpeg, "-version"], check=True)
+    except OSError as error:
+        if error.errno != errno.EBADARCH:
+            raise
+    else:
+        raise RuntimeError("The incompatible FFmpeg fixture unexpectedly launched")
+
+    path = os.pathsep.join((str(shadow), os.environ.get("PATH", "")))
+    run(exporter, work, "--ffmpeg-launch-fallback", env=dict(os.environ, PATH=path))
+    for name in ("fallback.webm", "fallback.apng"):
+        run("ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", work / name, "-f", "null", "-")
 
 
 def verify_window_flow(work, fixture):
@@ -112,6 +135,7 @@ def main():
         run_swift_check(work, "verify-history", "Localization", "RecordingLibrary")
         exporter = run_swift_check(work, "verify-export", "Localization", "VideoExport", "VideoPreview", "ExternalTool")
         verify_av1_fallback(work, exporter)
+        verify_ffmpeg_launch_fallback(work, exporter)
         run("python3", "scripts/verify-export-output.py", work / "cropped.mp4")
         if args.desktop_windows:
             verify_window_flow(work, fixture)

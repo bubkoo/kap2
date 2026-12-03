@@ -17,6 +17,18 @@ struct VerifyExport {
             print("PASS AV1 export reported progress and skipped FFmpeg without an AV1 encoder")
             return
         }
+        if CommandLine.arguments.contains("--ffmpeg-launch-fallback") {
+            let range = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
+            let size = ExportSize(width: 128, height: 72)
+            var updates: [VideoExport.ProgressUpdate] = []
+            try await VideoExport.webm.write(source: source, destination: directory.appending(path: "fallback.webm"),
+                                             range: range, size: size, fps: 12) { updates.append($0) }
+            verifyProgress(updates)
+            try await VideoExport.apng.write(source: source, destination: directory.appending(path: "fallback.apng"),
+                                             range: range, size: size, fps: 12, loops: false)
+            print("PASS WebM and APNG export used the next FFmpeg after a launch failure")
+            return
+        }
         let cropped = directory.appending(path: "cropped.mp4")
         var mp4Progress: [VideoExport.ProgressUpdate] = []
         try await VideoExport.mp4.write(source: source, destination: cropped,

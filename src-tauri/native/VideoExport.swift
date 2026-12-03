@@ -183,9 +183,11 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
         case .apng: arguments += ["-c:v", "apng", "-plays", loops ? "0" : "1", "-f", "apng"]
         default: throw ExportError.unsupportedVideo
         }
+        let fallbackExecutables = self == .av1 ? [] : Array(executables.dropFirst())
         let duration = range.duration.seconds
         guard let progress, duration.isFinite, duration > 0 else {
-            _ = try await ExternalTool.run(executable, arguments: arguments + [output.path])
+            _ = try await ExternalTool.run(executable, arguments: arguments + [output.path],
+                                           fallbackExecutables: fallbackExecutables)
             return
         }
         let report = output.deletingLastPathComponent().appending(path: "progress")
@@ -197,7 +199,8 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
                 await Self.monitorFFmpeg(report, duration: duration, progress: progress)
             }
             defer { group.cancelAll() }
-            _ = try await ExternalTool.run(executable, arguments: arguments + [output.path])
+            _ = try await ExternalTool.run(executable, arguments: arguments + [output.path],
+                                           fallbackExecutables: fallbackExecutables)
         }
     }
 
