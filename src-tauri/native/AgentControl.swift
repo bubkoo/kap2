@@ -9,8 +9,10 @@ func kap2StartAgentControl() {
 
 @MainActor
 final class AgentControl {
-    static let shared = AgentControl(recordings: { Recorder.shared.recordings },
-                                     accessAllowed: { AgentControl.isEnabled })
+    fileprivate static let shared: AgentControl = {
+        let recorder = Recorder.shared
+        return AgentControl(recordings: recorder.recordings, canStartRecording: { recorder.canStartAutomation })
+    }()
     private static let accessKey = "allowLocalAgentAccess"
 
     static var isEnabled: Bool {
@@ -25,17 +27,19 @@ final class AgentControl {
 
     private var windows: [UUID: ListedWindow] = [:]
     private var server: ControlServer?
-    private lazy var exports = AgentExports()
-    private let recordings: @MainActor () -> RecordingService
+    private let recordings: RecordingService
+    private let canStartRecording: () -> Bool
     private let accessAllowed: @MainActor () -> Bool
+    private lazy var exports = AgentExports()
 
-    init(recordings: @escaping @MainActor () -> RecordingService,
-         accessAllowed: @escaping @MainActor () -> Bool) {
+    init(recordings: RecordingService, canStartRecording: @escaping () -> Bool,
+         accessAllowed: @escaping @MainActor () -> Bool = { AgentControl.isEnabled }) {
         self.recordings = recordings
+        self.canStartRecording = canStartRecording
         self.accessAllowed = accessAllowed
     }
 
-    func start() {
+    fileprivate func start() {
         guard server == nil else { return }
         do {
             server = try ControlServer { request in await AgentControl.shared.handle(request) }
@@ -46,21 +50,20 @@ final class AgentControl {
 
     func handle(_ request: ControlRequest) async -> ControlResponse {
         do {
-            guard request.version == 1 else {
+            guard request.version == ControlRequest.protocolVersion else {
                 throw ControlFailure("UNSUPPORTED_VERSION", "Use the executable from this version of Kap2.")
             }
             try checkAccess()
-            let recordings = recordings()
             switch request.command {
             case .targets:
                 return ControlResponse(targets: try await targets())
             case .record:
-                return ControlResponse(recording: try record(request, using: recordings))
+                return ControlResponse(recording: try record(request))
             case .recording, .stop:
                 guard let id = request.id else { throw ControlFailure("INVALID_REQUEST", "A recording ID is required.") }
-                let current = try status(id, in: recordings)
+                let current = try status(id)
                 if request.command == .stop { recordings.stop(id) }
-                return ControlResponse(recording: request.command == .stop ? try status(id, in: recordings) : current)
+                return ControlResponse(recording: request.command == .stop ? try status(id) : current)
             case .export:
                 guard let id = request.id, let options = request.exportOptions else {
                     throw ControlFailure("INVALID_REQUEST", "An export ID and export options are required.")
@@ -111,9 +114,9 @@ final class AgentControl {
         }
     }
 
-    private func record(_ request: ControlRequest, using recordings: RecordingService) throws -> ControlRecording {
+    private func record(_ request: ControlRequest) throws -> ControlRecording {
         guard let id = request.id, let targetID = request.targetID,
-              let duration = request.durationSeconds, (1...60).contains(duration) else {
+              let duration = request.durationSeconds, ControlRequest.recordingDurationSeconds.contains(duration) else {
             throw ControlFailure("INVALID_REQUEST", "Specify a window target and a duration from 1 to 60 seconds.")
         }
         let automation = AutomationRecording(targetID: targetID, durationSeconds: duration)
@@ -121,9 +124,9 @@ final class AgentControl {
             guard existing.automation == automation else {
                 throw ControlFailure("REQUEST_CONFLICT", "That request ID belongs to a different recording request.")
             }
-            return try status(id, in: recordings)
+            return try status(id)
         }
-        guard Recorder.shared.canStartAutomation else {
+        guard canStartRecording() else {
             throw ControlFailure("BUSY", "Kap2 is selecting a source, recording, or saving.")
         }
         try checkScreenPermission()
@@ -131,10 +134,10 @@ final class AgentControl {
             throw ControlFailure("TARGET_UNAVAILABLE", "List windows again and choose an available target.")
         }
         try recordings.start(.screen(.window(target.window), []), id: id, automation: automation)
-        return try status(id, in: recordings)
+        return try status(id)
     }
 
-    private func status(_ id: UUID, in recordings: RecordingService) throws -> ControlRecording {
+    private func status(_ id: UUID) throws -> ControlRecording {
         guard let record = recordings.recovery.records[id], let automation = record.automation else {
             throw ControlFailure("RECORDING_NOT_FOUND", "There is no agent recording with this ID.")
         }
@@ -153,63 +156,5 @@ final class AgentControl {
             }
         }
         return state
-    }
-}
-
-private final class ControlServer: @unchecked Sendable {
-    private let source: DispatchSourceRead
-    private let workers = DispatchQueue(label: "com.bubkoo.kap2.agent-requests", attributes: .concurrent)
-    private let capacity = DispatchSemaphore(value: 8)
-    private let handler: @MainActor @Sendable (ControlRequest) async -> ControlResponse
-
-    init(handler: @escaping @MainActor @Sendable (ControlRequest) async -> ControlResponse) throws {
-        let listener = try ControlSocket.listen()
-        self.handler = handler
-        source = DispatchSource.makeReadSource(fileDescriptor: listener.fd,
-            queue: DispatchQueue(label: "com.bubkoo.kap2.agent-listener"))
-        source.setEventHandler { [weak self] in self?.acceptConnections(listener.fd) }
-        source.setCancelHandler {
-            close(listener.fd)
-            unlink(listener.path)
-            close(listener.lock)
-        }
-        source.activate()
-    }
-
-    deinit { source.cancel() }
-
-    private func acceptConnections(_ listener: Int32) {
-        while true {
-            let fd = accept(listener, nil, nil)
-            if fd < 0 && errno == EINTR { continue }
-            guard fd >= 0 else { return }
-            guard capacity.wait(timeout: .now()) == .success else { close(fd); continue }
-            workers.async { [self] in readRequest(fd) }
-        }
-    }
-
-    private func readRequest(_ fd: Int32) {
-        do {
-            try ControlSocket.configure(fd)
-            try ControlSocket.verifyPeer(fd)
-        } catch {
-            close(fd)
-            capacity.signal()
-            return
-        }
-        do {
-            let request = try ControlSocket.receive(ControlRequest.self, from: fd)
-            Task {
-                let response = await handler(request)
-                workers.async { [self] in finish(fd, response) }
-            }
-        } catch {
-            finish(fd, ControlResponse(error: ControlFailure("INVALID_REQUEST", "Could not read the control request.")))
-        }
-    }
-
-    private func finish(_ fd: Int32, _ response: ControlResponse) {
-        defer { close(fd); capacity.signal() }
-        try? ControlSocket.send(response, to: fd)
     }
 }

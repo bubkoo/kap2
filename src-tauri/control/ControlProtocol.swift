@@ -1,13 +1,16 @@
 import Foundation
 
 struct ControlRequest: Codable, Sendable {
-    enum Command: String, Codable, Sendable {
+    static let protocolVersion = 1
+    static let recordingDurationSeconds = 1...60
+
+    enum Command: String, CaseIterable, Codable, Sendable {
         case targets, record, recording, stop, export
         case exportStatus = "export_status"
         case cancelExport = "cancel_export"
     }
 
-    var version = 1
+    var version = ControlRequest.protocolVersion
     let command: Command
     var id: UUID?
     var targetID: UUID?
@@ -23,7 +26,7 @@ struct ControlRequest: Codable, Sendable {
 }
 
 struct ControlExportOptions: Codable, Equatable, Sendable {
-    enum Format: String, Codable, Sendable { case mp4, gif }
+    enum Format: String, CaseIterable, Codable, Sendable { case mp4, gif }
 
     let assetID: UUID
     let format: Format

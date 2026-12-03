@@ -1,5 +1,5 @@
 use std::{
-    env,
+    env, fs,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -7,48 +7,17 @@ use std::{
 fn main() {
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=TOOLCHAINS");
-    let sources = [
-        "native/Localization.swift",
-        "native/Appearance.swift",
-        "native/AppOptions.swift",
-        "native/WindowTitle.swift",
-        "native/ExternalTool.swift",
-        "native/KapPlugins.swift",
-        "native/KapPluginPreferences.swift",
-        "native/CaptureTarget.swift",
-        "native/AreaGeometry.swift",
-        "native/RegionPicker.swift",
-        "native/RecordingCountdown.swift",
-        "native/WindowPicker.swift",
-        "native/WindowActivation.swift",
-        "native/MediaInputs.swift",
-        "native/MediaSourcePicker.swift",
-        "native/MediaCapture.swift",
-        "native/ScreenRecordingWriter.swift",
-        "native/RecordingShortcut.swift",
-        "native/PermissionHelpPanel.swift",
-        "native/Recorder.swift",
-        "native/RecordingService.swift",
-        "native/AgentControl.swift",
-        "native/AgentExports.swift",
-        "control/ControlProtocol.swift",
-        "control/ControlSocket.swift",
-        "native/RecorderMenu.swift",
-        "native/RecordingJoin.swift",
-        "native/Editor.swift",
-        "native/ExportResultView.swift",
-        "native/ExportHistory.swift",
-        "native/RecordingLibrary.swift",
-        "native/RecordingRecovery.swift",
-        "native/RecoveryWindow.swift",
-        "native/LibraryWindow.swift",
-        "native/VideoPreview.swift",
-        "native/VideoTimecode.swift",
-        "native/VideoExport.swift",
-    ];
-    for source in sources {
-        println!("cargo:rerun-if-changed={source}");
-    }
+    // Share the native source directory with the SwiftPM test target.
+    println!("cargo:rerun-if-changed=native");
+    let mut sources = swift_sources(Path::new("native"));
+    sources.sort_unstable();
+    sources.extend(
+        [
+            "control/ControlProtocol.swift",
+            "control/ControlSocket.swift",
+        ]
+        .map(PathBuf::from),
+    );
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
     let archive = out.join("libkap2_capture.a");
@@ -76,6 +45,8 @@ fn main() {
     assert!(status.success(), "could not compile Kap2 native capture");
 
     let cli_sources = [
+        "control/ControlClient.swift",
+        "control/ControlCommands.swift",
         "control/ControlProtocol.swift",
         "control/ControlSocket.swift",
         "control/Kap2CLI.swift",
@@ -151,4 +122,29 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=kap2_capture");
     tauri_build::build();
+}
+
+fn swift_sources(directory: &Path) -> Vec<PathBuf> {
+    let mut sources = Vec::new();
+    let entries = fs::read_dir(directory).unwrap_or_else(|error| {
+        panic!(
+            "could not read Swift sources in {}: {error}",
+            directory.display()
+        )
+    });
+    for entry in entries {
+        let entry = entry.expect("read Swift source directory entry");
+        let kind = entry.file_type().expect("read Swift source file type");
+        let path = entry.path();
+        if kind.is_dir() {
+            sources.extend(swift_sources(&path));
+        } else if kind.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "swift")
+        {
+            sources.push(path);
+        }
+    }
+    sources
 }

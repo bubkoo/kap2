@@ -12,10 +12,15 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-log.git", from: "1.5.0")
     ],
     targets: [
-        .target(name: "Kap2Control", dependencies: [
-            .product(name: "MCP", package: "swift-sdk"),
-            .product(name: "Logging", package: "swift-log")
-        ],
-                path: ".", sources: ["ControlProtocol.swift", "ControlSocket.swift", "Kap2CLI.swift", "Kap2MCP.swift"])
+        .target(
+            name: "Kap2Control",
+            dependencies: [
+                .product(name: "MCP", package: "swift-sdk"),
+                .product(name: "Logging", package: "swift-log")
+            ],
+            path: ".",
+            sources: ["ControlClient.swift", "ControlCommands.swift", "ControlProtocol.swift",
+                      "ControlSocket.swift", "Kap2CLI.swift", "Kap2MCP.swift"]
+        )
     ]
 )

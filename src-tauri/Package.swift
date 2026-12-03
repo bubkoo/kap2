@@ -16,7 +16,8 @@ let package = Package(
             path: ".",
             exclude: ["capabilities", "icons", "resources", "src", "tests", "build.rs",
                       "Cargo.toml", "Cargo.lock", "Entitlements.plist", "Info.plist", "tauri.conf.json",
-                      "control/Package.swift", "control/Package.resolved", "control/Kap2CLI.swift", "control/Kap2MCP.swift"] + generatedDirectories,
+                      "control/Package.swift", "control/Package.resolved", "control/ControlClient.swift",
+                      "control/ControlCommands.swift", "control/Kap2CLI.swift", "control/Kap2MCP.swift"] + generatedDirectories,
             sources: ["native", "control/ControlProtocol.swift", "control/ControlSocket.swift"]
         ),
         .testTarget(name: "Kap2RecordingTests", dependencies: ["Kap2Native"], path: "tests"),

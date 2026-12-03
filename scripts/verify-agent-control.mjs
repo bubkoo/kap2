@@ -86,6 +86,20 @@ const help = spawnSync(executable, ['--help'], { encoding: 'utf8', timeout: 5_00
 assert.ifError(help.error)
 assert.equal(help.status, 0, help.stdout + help.stderr)
 assert.match(help.stdout, /^kap2 --mcp$/m)
+assert.match(help.stdout, /^kap2 schema \[--json\]$/m)
+
+const discovery = run(executable, ['schema', '--json'])
+assert.equal(discovery.status, 0, discovery.stdout + discovery.stderr)
+assert.equal(discovery.stderr, '')
+const schema = JSON.parse(discovery.stdout)
+assert.equal(schema.schema_version, 1)
+assert.deepEqual(schema.commands.map(entry => entry.command), [
+  'targets', 'record', 'recording', 'stop', 'export', 'export-status', 'cancel-export',
+])
+for (const { command, usage } of schema.commands) {
+  assert.ok(usage.startsWith('kap2 ' + command + ' '))
+  assert.ok(help.stdout.split('\n').includes(usage))
+}
 
 const invalid = spawnSync(executable, ['--mcp', '--invalid'], { encoding: 'utf8', timeout: 5_000 })
 assert.ifError(invalid.error)
@@ -136,6 +150,14 @@ async function verifyMCP(initializeParams, initializeID, verifyTransitions = fal
       'kap2_start_recording',
       'kap2_stop_recording',
     ])
+    assert.deepEqual(tools, schema.commands.map(entry => entry.mcp))
+
+    const invalidRecording = await request('tools/call', {
+      name: 'kap2_start_recording',
+      arguments: { target_id: 'invalid', duration_seconds: 15 },
+    })
+    assert.equal(invalidRecording.isError, true)
+    assert.equal(invalidRecording.structuredContent.error.code, 'INVALID_ARGUMENTS')
 
     async function verifyAccess(allowed) {
       verifyCLI(allowed)

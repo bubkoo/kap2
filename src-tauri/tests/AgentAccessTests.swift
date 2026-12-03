@@ -17,7 +17,7 @@ struct AgentAccessTests {
                                          automation: .init(targetID: UUID(), durationSeconds: 3))
         let service = RecordingService(recovery: recovery, recordingsDirectory: directory) { _, _, _ in }
         let setting = AccessSetting()
-        let agent = AgentControl(recordings: { service },
+        let agent = AgentControl(recordings: service, canStartRecording: { false },
                                  accessAllowed: { setting.allowed })
         let request = ControlRequest(command: .recording, id: record.id)
 

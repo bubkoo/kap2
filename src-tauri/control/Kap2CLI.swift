@@ -2,49 +2,6 @@ import Darwin
 import Dispatch
 import Foundation
 
-struct ControlClient {
-    func request(_ request: ControlRequest) async throws -> ControlResponse {
-        let fd = try await connect()
-        defer { close(fd) }
-        do {
-            try ControlSocket.send(request, to: fd)
-            let response = try ControlSocket.receive(ControlResponse.self, from: fd)
-            if let error = response.error { throw error }
-            return response
-        } catch let failure as ControlFailure {
-            throw failure
-        } catch {
-            throw ControlFailure("CONNECTION_FAILED", "Could not exchange a request with Kap2. \(error.localizedDescription)")
-        }
-    }
-
-    private func connect() async throws -> Int32 {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(8))
-        var launched = false
-        repeat {
-            do { return try ControlSocket.connect() }
-            catch let error as POSIXError where error.code == .ENOENT || error.code == .ECONNREFUSED {
-                if !launched { try launchKap2(); launched = true }
-                try await Task.sleep(for: .milliseconds(125))
-            }
-        } while clock.now < deadline
-        throw ControlFailure("APP_UNAVAILABLE", "Could not connect to Kap2. Open Kap2 and try again.")
-    }
-
-    private func launchKap2() throws {
-        let bundle = Bundle.main.bundleURL
-        let launcher = Process()
-        launcher.executableURL = URL(filePath: "/usr/bin/open")
-        launcher.arguments = bundle.pathExtension == "app"
-            ? ["-g", bundle.path]
-            : ["-g", "-b", "com.bubkoo.kap2"]
-        launcher.standardOutput = FileHandle.nullDevice
-        launcher.standardError = FileHandle.nullDevice
-        try launcher.run()
-    }
-}
-
 @_cdecl("kap2_run_command_line")
 public func kap2RunCommandLine() {
     let arguments = Array(CommandLine.arguments.dropFirst())
@@ -56,17 +13,14 @@ private enum Kap2CLI {
     private static let usage = """
         kap2
         kap2 --mcp
-        kap2 targets [--json]
-        kap2 record --target TARGET_ID --duration 15s [--request-id UUID] [--wait | --no-wait] [--json]
-        kap2 recording RECORDING_ID [--json]
-        kap2 stop RECORDING_ID [--json]
-        kap2 export --asset ASSET_ID --format mp4|gif [--start-ms MS] [--end-ms MS] [--request-id UUID] [--no-wait] [--json]
-        kap2 export-status JOB_ID [--json]
-        kap2 cancel-export JOB_ID [--json]
+        kap2 schema [--json]
+        \(ControlRequest.Command.allCases.map { $0.definition.usage }.joined(separator: "\n"))
 
         Run without arguments to open the desktop app.
+        Use schema for machine-readable CLI usage and MCP input schemas.
         Turn on Allow Local Agent Access in the Kap2 menu.
-        Record waits for a saved MP4 by default. Durations are whole seconds from 1 to 60.
+        Record waits for a saved MP4 by default.
+        Use whole seconds from \(ControlRequest.recordingDurationSeconds.lowerBound) to \(ControlRequest.recordingDurationSeconds.upperBound).
         """
 
     static func main(_ arguments: [String]) async {
@@ -84,21 +38,34 @@ private enum Kap2CLI {
     }
 
     private static func run(_ arguments: [String]) async throws -> Bool {
-        guard let command = arguments.first, command != "--help", command != "-h" else {
+        guard let name = arguments.first, name != "--help", name != "-h" else {
             print(usage)
             return true
         }
         var options = Options(arguments: Array(arguments.dropFirst()))
         _ = options.takeFlag("--json")
+        if name == "schema" {
+            try options.finish()
+            try write(ControlSchema())
+            return true
+        }
         let client = ControlClient()
+        if name == "--mcp" {
+            try options.finish()
+            try await Kap2MCP.serve(client)
+            return true
+        }
+        guard let command = ControlRequest.Command.allCases.first(where: { $0.cliName == name }) else {
+            throw ControlFailure("INVALID_ARGUMENTS", "Unknown command. Run kap2 --help.")
+        }
         switch command {
-        case "targets":
+        case .targets:
             try options.finish()
             let response = try await client.request(ControlRequest(command: .targets))
             guard let targets = response.targets else { throw invalidResponse }
             try write(targets)
             return true
-        case "record":
+        case .record:
             let target = try parseID(options.take("--target"))
             let duration = try parseDuration(options.take("--duration"))
             let requestID = try options.take("--request-id").map { try parseID($0) } ?? UUID()
@@ -113,15 +80,15 @@ private enum Kap2CLI {
             let result = noWait ? recording : try await wait(for: recording, client: client)
             try write(result)
             return !["failed", "interrupted"].contains(result.state)
-        case "recording", "stop":
+        case .recording, .stop:
             let id = try parseID(options.arguments.first)
             options.arguments.removeFirst()
             try options.finish()
-            let response = try await client.request(ControlRequest(command: command == "stop" ? .stop : .recording, id: id))
+            let response = try await client.request(ControlRequest(command: command, id: id))
             guard let recording = response.recording else { throw invalidResponse }
             try write(recording)
             return true
-        case "export":
+        case .export:
             let asset = try parseID(options.take("--asset"))
             guard let rawFormat = try options.take("--format"), let format = ControlExportOptions.Format(rawValue: rawFormat)
             else { throw ControlFailure("INVALID_ARGUMENTS", "Select --format mp4 or --format gif.") }
@@ -139,21 +106,14 @@ private enum Kap2CLI {
             let result = noWait ? job : try await wait(for: job, client: client)
             try write(result)
             return result.state == "completed" || (noWait && result.state == "exporting")
-        case "export-status", "cancel-export":
+        case .exportStatus, .cancelExport:
             let id = try parseID(options.arguments.first)
             options.arguments.removeFirst()
             try options.finish()
-            let response = try await client.request(ControlRequest(command: command == "cancel-export" ? .cancelExport : .exportStatus,
-                                                                    id: id))
+            let response = try await client.request(ControlRequest(command: command, id: id))
             guard let job = response.export else { throw invalidResponse }
             try write(job)
             return true
-        case "--mcp":
-            try options.finish()
-            try await Kap2MCP.serve(client)
-            return true
-        default:
-            throw ControlFailure("INVALID_ARGUMENTS", "Unknown command. Run kap2 --help.")
         }
     }
 
@@ -202,7 +162,7 @@ private enum Kap2CLI {
 
     private static func parseDuration(_ value: String?) throws -> Int {
         guard let value, let seconds = Int(value.hasSuffix("s") ? String(value.dropLast()) : value),
-              (1...60).contains(seconds) else {
+              ControlRequest.recordingDurationSeconds.contains(seconds) else {
             throw ControlFailure("INVALID_ARGUMENTS", "Use --duration with 1 to 60 whole seconds, for example 15s.")
         }
         return seconds
