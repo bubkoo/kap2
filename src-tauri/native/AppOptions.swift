@@ -90,13 +90,6 @@ final class AppOptions: NSObject {
         catch { shortcutIssue = L10n.describe(error) }
     }
 
-    func currentMicrophoneID() -> String? {
-        if let microphoneID, MediaInputs.microphones.contains(where: { $0.uniqueID == microphoneID }) {
-            return microphoneID
-        }
-        return AVCaptureDevice.default(for: .audio)?.uniqueID
-    }
-
     func selectMicrophone(_ id: String?, enable: Bool) {
         defaults.set(id, forKey: Key.microphoneID.rawValue)
         if enable { kap2SetAudioPreferences(kap2AudioPreferences() | 2) }

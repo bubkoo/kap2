@@ -17,13 +17,14 @@ final class RegionPicker: NSObject {
     private var activeDisplay: CGDirectDisplayID?
     private var areaDisplay: CGDirectDisplayID?
     private var displayBeforeDrag: CGDirectDisplayID?
-    private let initial: CaptureTarget.Source?
+    private let initial: CaptureRegion?
     private let recentAreas: [(display: CGDirectDisplayID, rect: CGRect)]
     private let complete: (CaptureRegion?, RecordingSelectionOverlay?) -> Void
     private var mode = Mode.region
     private var advanced = false
     private var selectedWindow: SCWindow?
     private var windowPicker: WindowPicker?
+    private var recentWindowRestore: Task<Void, Never>?
     private var windowActivation: Task<Void, Never>?
     private var toolbarFocusOwner: pid_t?
     private var waitingForWindowAccess = false
@@ -38,7 +39,7 @@ final class RegionPicker: NSObject {
     private var keyMonitor: Any?
     private var finished = false
 
-    init(initial: CaptureTarget.Source?, recentAreas: [(display: CGDirectDisplayID, rect: CGRect)],
+    init(initial: CaptureRegion?, recentAreas: [(display: CGDirectDisplayID, rect: CGRect)],
          complete: @escaping (CaptureRegion?, RecordingSelectionOverlay?) -> Void) {
         self.initial = initial
         self.recentAreas = recentAreas
@@ -46,11 +47,10 @@ final class RegionPicker: NSObject {
         super.init()
     }
 
-    func show() {
+    func show(restoringWindow findWindow: (() async -> SCWindow?)? = nil) {
         let mouse = NSEvent.mouseLocation
         for screen in NSScreen.screens {
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { continue }
-            let displayID = CGDirectDisplayID(number.uint32Value)
+            guard let displayID = screen.captureDisplayID else { continue }
             let window = SelectionWindow(contentRect: screen.frame, styleMask: .borderless,
                                          backing: .buffered, defer: false, screen: screen)
             window.setFrame(screen.frame, display: false)
@@ -88,14 +88,15 @@ final class RegionPicker: NSObject {
         switch initial {
         case let .display(display, area):
             if let area {
-                setArea(area, on: display.displayID)
-            } else if overlays[display.displayID] != nil {
-                activeDisplay = display.displayID
+                setArea(area, on: display)
+            } else if overlays[display] != nil {
+                activeDisplay = display
                 mode = .fullscreen
             }
         case let .window(window):
             setWindow(window)
-        case nil: break
+        case nil:
+            if let findWindow { restoreRecentWindow(using: findWindow) }
         }
         if mode == .region { enterAreaMode() }
         makeToolbar(on: activeView?.window?.screen ?? NSScreen.main)
@@ -219,7 +220,25 @@ final class RegionPicker: NSObject {
         refresh()
     }
 
+    private func restoreRecentWindow(using findWindow: @escaping () async -> SCWindow?) {
+        mode = .window
+        recentWindowRestore = Task { [weak self] in
+            let window = await findWindow()
+            guard let self, !Task.isCancelled else { return }
+            recentWindowRestore = nil
+            if let window { setWindow(window) }
+            else { enterAreaMode() }
+            refresh()
+        }
+    }
+
+    private func cancelRecentWindowRestore() {
+        recentWindowRestore?.cancel()
+        recentWindowRestore = nil
+    }
+
     @objc private func toggleAreaOptions() {
+        cancelRecentWindowRestore()
         resetWindowActivation()
         advanced = mode != .region || !advanced
         if mode != .region { enterAreaMode() }
@@ -228,6 +247,7 @@ final class RegionPicker: NSObject {
 
     @objc private func showWindows() {
         guard windowPicker == nil, let toolbar, let screen = toolbar.screen ?? NSScreen.main else { return }
+        cancelRecentWindowRestore()
         windowActivation?.cancel()
         toolbarFocusOwner = nil
         let picker = WindowPicker(screen: screen, level: toolbar.level,
@@ -235,6 +255,7 @@ final class RegionPicker: NSObject {
             guard let self, !self.finished else { return }
             self.windowPicker = nil
             if let window { self.setWindow(window) }
+            else if self.mode == .window, self.selectedWindow == nil { self.enterAreaMode() }
             self.refresh(placeToolbar: false)
             self.restoreSelection()
             if window != nil { self.bringSelectedWindowForward() }
@@ -324,6 +345,7 @@ final class RegionPicker: NSObject {
     }
 
     @objc private func toggleFullScreen() {
+        cancelRecentWindowRestore()
         resetWindowActivation()
         if mode == .fullscreen { enterAreaMode() }
         else { mode = .fullscreen }
@@ -401,7 +423,8 @@ final class RegionPicker: NSObject {
         areaControls.update(area: selection, scale: view?.pixelScale ?? 1)
         if mode == .window {
             record.isEnabled = selectedWindow != nil
-            dimensions.stringValue = selectedWindow.map(title(of:)) ?? L10n.text("window.none")
+            dimensions.stringValue = selectedWindow.map(title(of:))
+                ?? L10n.text(recentWindowRestore == nil ? "window.none" : "window.loading")
         } else {
             record.isEnabled = mode == .fullscreen ? view != nil : AreaGeometry.isRecordable(selection)
         }
@@ -484,6 +507,7 @@ final class RegionPicker: NSObject {
     func finish(_ selection: CaptureRegion?) {
         guard !finished else { return }
         finished = true
+        cancelRecentWindowRestore()
         windowActivation?.cancel()
         windowPicker?.close()
         windowPicker = nil
@@ -495,6 +519,8 @@ final class RegionPicker: NSObject {
         case let .display(id, area?)?:
             recordingOverlay = windows.first { $0.display == id }
                 .map { RecordingSelectionOverlay(area: area, surface: $0) }
+        case let .display(id, nil)?:
+            recordingOverlay = RecordingSelectionOverlay(display: id)
         case let .window(window)?:
             recordingOverlay = RecordingSelectionOverlay(window: window, surfaces: windows)
         default:
@@ -522,18 +548,30 @@ private final class SelectionWindow: NSWindow {
 @MainActor
 final class RecordingSelectionOverlay {
     private let surfaces: [SelectionSurface]
+    private let displays: [CGDirectDisplayID]
+    private let stopPanel = RecordingStopPanel()
     private var tracking: Task<Void, Never>?
+    private var selectionFrame: CGRect?
 
     fileprivate init(area: CGRect, surface: SelectionSurface) {
         surfaces = [surface]
+        displays = [surface.display]
         prepareSurfaces(title: L10n.text("area.recording"))
         surface.view.showRecordingArea(area, animated: true)
+        updateSelectionFrame(area, on: surface.display)
+    }
+
+    fileprivate init(display: CGDirectDisplayID) {
+        surfaces = []
+        displays = [display]
+        setSelectionFrame(CGDisplayBounds(display))
     }
 
     fileprivate init?(window: SCWindow, surfaces: [SelectionSurface]) {
         guard let owner = window.owningApplication?.processID,
               let location = WindowLocation(id: window.windowID, owner: owner) else { return nil }
         self.surfaces = surfaces
+        displays = surfaces.map(\.display)
         prepareSurfaces(title: L10n.text("window.recording"))
         updateWindow(location.frame(), animated: true)
         tracking = Task { [weak self] in
@@ -567,18 +605,142 @@ final class RecordingSelectionOverlay {
             view.showRecordingArea(frame.offsetBy(dx: -display.minX, dy: -display.minY), animated: animated)
             if !window.isVisible { window.orderFrontRegardless() }
         }
+        setSelectionFrame(frame)
     }
 
     fileprivate func contains(_ window: NSWindow) -> Bool {
         surfaces.contains { $0.window === window }
     }
 
-    func update(area: CGRect) { surfaces.first?.view.showRecordingArea(area) }
+    func update(area: CGRect) {
+        guard let surface = surfaces.first else { return }
+        surface.view.showRecordingArea(area)
+        updateSelectionFrame(area, on: surface.display)
+    }
+
+    func setStopAction(_ action: (() -> Void)?) {
+        stopPanel.setStopAction(action)
+        if action != nil { positionStopPanel() }
+    }
+
+    private func updateSelectionFrame(_ area: CGRect, on display: CGDirectDisplayID) {
+        let bounds = CGDisplayBounds(display)
+        setSelectionFrame(area.offsetBy(dx: bounds.minX, dy: bounds.minY))
+    }
+
+    private func setSelectionFrame(_ frame: CGRect?) {
+        guard selectionFrame != frame else { return }
+        selectionFrame = frame
+        positionStopPanel()
+    }
+
+    static func stopButtonFrame(for selection: CGRect, display: CGRect, screen: CGRect,
+                                visibleScreen: CGRect) -> CGRect? {
+        // Convert the usable AppKit screen area to the selection's Quartz coordinates.
+        let visible = CGRect(x: display.minX + visibleScreen.minX - screen.minX,
+                             y: display.minY + screen.maxY - visibleScreen.maxY,
+                             width: visibleScreen.width, height: visibleScreen.height)
+        let area = selection.intersection(visible)
+        let side = RecordingStopPanel.side
+        let inset: CGFloat = 6
+        let minimum = side + 2 * inset
+        let origin: CGPoint
+        if area.width >= minimum, area.height >= minimum {
+            origin = CGPoint(x: area.maxX - inset - side, y: area.minY + inset)
+        } else {
+            let target = selection.intersection(display)
+            let usable = visible.insetBy(dx: inset, dy: inset)
+            guard !target.isEmpty, usable.width >= side, usable.height >= side else { return nil }
+            let x = min(max(usable.minX, target.maxX - side), usable.maxX - side)
+            let y = min(max(usable.minY, target.minY), usable.maxY - side)
+            let neighbors = [CGPoint(x: target.maxX + inset, y: y), CGPoint(x: target.minX - inset - side, y: y),
+                             CGPoint(x: x, y: target.maxY + inset), CGPoint(x: x, y: target.minY - inset - side)]
+            let size = CGSize(width: side, height: side)
+            guard let adjacent = neighbors.first(where: { usable.contains(CGRect(origin: $0, size: size)) }) else { return nil }
+            origin = adjacent
+        }
+        return CGRect(x: screen.minX + origin.x - display.minX,
+                      y: screen.maxY - (origin.y - display.minY) - side,
+                      width: side, height: side)
+    }
+
+    private func positionStopPanel() {
+        guard let selectionFrame else { stopPanel.orderOut(nil); return }
+        let anchor = CGPoint(x: selectionFrame.maxX - 1, y: selectionFrame.minY + 1)
+        let placements = NSScreen.screens.compactMap { screen -> (bounds: CGRect, frame: CGRect)? in
+            guard let display = screen.captureDisplayID, displays.contains(display) else { return nil }
+            let bounds = CGDisplayBounds(display)
+            guard let frame = Self.stopButtonFrame(for: selectionFrame, display: bounds, screen: screen.frame,
+                                                   visibleScreen: screen.visibleFrame) else { return nil }
+            return (bounds, frame)
+        }
+        guard let placement = placements.first(where: { $0.bounds.contains(anchor) }) ?? placements.first
+        else { stopPanel.orderOut(nil); return }
+        stopPanel.setFrame(placement.frame, display: false)
+        // Order the clear panel before creating the capture filter so ScreenCaptureKit can exclude Kap2.
+        if !stopPanel.isVisible { stopPanel.orderFrontRegardless() }
+    }
 
     func close() {
         tracking?.cancel()
         tracking = nil
+        setStopAction(nil)
+        stopPanel.close()
         for (_, window, _) in surfaces { window.close() }
+    }
+}
+
+@MainActor
+private final class RecordingStopPanel: NSPanel {
+    static let side: CGFloat = 28
+    private var onStop: (() -> Void)?
+
+    override var canBecomeKey: Bool { onStop != nil }
+
+    init() {
+        let rect = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+        super.init(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let label = L10n.text("recording.stop")
+        title = label
+        setAccessibilityLabel(label)
+        level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        hidesOnDeactivate = false
+        ignoresMouseEvents = true
+        isOpaque = false
+        isReleasedWhenClosed = false
+        backgroundColor = .clear
+
+        let button = NSButton(frame: rect)
+        button.isBordered = false
+        button.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+        button.contentTintColor = .white
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.wantsLayer = true
+        button.layer?.cornerRadius = Self.side / 2
+        button.layer?.backgroundColor = NSColor.systemRed.cgColor
+        button.target = self
+        button.action = #selector(stop)
+        button.keyEquivalent = "\u{1b}"
+        button.isHidden = true
+        contentView = button
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func setStopAction(_ action: (() -> Void)?) {
+        if onStop != nil, action == nil { orderOut(nil) }
+        onStop = action
+        ignoresMouseEvents = action == nil
+        contentView?.isHidden = action == nil
+    }
+
+    @objc private func stop() {
+        let action = onStop
+        setStopAction(nil)
+        action?()
     }
 }
 

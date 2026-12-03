@@ -13,6 +13,7 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     let queue = DispatchQueue(label: "com.bubkoo.kap2.screen-writer", qos: .userInitiated)
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
+    private let isVideoInputReady: @Sendable (AVAssetWriterInput) -> Bool
     private let audioTypes: [SCStreamOutputType]
     private let frameDuration: CMTime
     private let onEvent: @MainActor @Sendable (Event) -> Void
@@ -84,7 +85,9 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     private var closing = false
 
     init(url: URL, width: Int, height: Int, frameDuration: CMTime, prefersHEVC: Bool,
-         systemAudio: Bool, microphone: Bool, onEvent: @escaping @MainActor @Sendable (Event) -> Void) throws {
+         systemAudio: Bool, microphone: Bool,
+         isVideoInputReady: @escaping @Sendable (AVAssetWriterInput) -> Bool = { $0.isReadyForMoreMediaData },
+         onEvent: @escaping @MainActor @Sendable (Event) -> Void) throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         writer.initialMovieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
         writer.movieFragmentInterval = CMTime(seconds: 10, preferredTimescale: 600)
@@ -110,6 +113,7 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         guard writer.canAdd(videoInput) else { throw WriterError.configuration }
         writer.add(videoInput)
         self.writer = writer
+        self.isVideoInputReady = isVideoInputReady
         self.frameDuration = frameDuration
         var types: [SCStreamOutputType] = []
         if systemAudio { types.append(.audio) }
@@ -188,7 +192,7 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         guard buffer.presentationTimeStamp >= startTime else { return }
         if type == .screen {
             advanceAudio(at: buffer.presentationTimeStamp)
-            guard !closing else { return }
+            guard !closing, firstVideo == nil else { return }
             appendVideo(buffer)
         } else {
             appendAudio(buffer, type: type)
@@ -242,10 +246,19 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
         guard writer.status == .writing || writer.startWriting() else { fail(writer.error ?? WriterError.write); return }
         writer.startSession(atSourceTime: start)
         startTime = start
-        self.firstVideo = nil
-        appendVideo(firstVideo)
+        appendFirstVideoWhenReady()
         for type in audioTypes {
             for buffer in pendingAudio.removeValue(forKey: type) ?? [] { append(buffer, type: type) }
+        }
+    }
+
+    private func appendFirstVideoWhenReady() {
+        guard !closing, let firstVideo else { return }
+        guard writer.status == .writing else { fail(writer.error ?? WriterError.write); return }
+        appendVideo(firstVideo)
+        // A static display may send no more complete frames to prompt another attempt.
+        if self.firstVideo != nil {
+            queue.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in self?.appendFirstVideoWhenReady() }
         }
     }
 
@@ -300,12 +313,13 @@ final class ScreenRecordingWriter: NSObject, SCStreamOutput, @unchecked Sendable
     }
 
     private func appendVideo(_ buffer: CMSampleBuffer) {
-        guard videoInput.isReadyForMoreMediaData else { return }
+        guard isVideoInputReady(videoInput) else { return }
         if let lastVideo, buffer.presentationTimeStamp <= lastVideo.presentationTimeStamp { return }
         guard videoInput.append(buffer) else { fail(writer.error ?? WriterError.write); return }
         let isFirstFrame = lastVideo == nil
         lastVideo = buffer
         if isFirstFrame {
+            firstVideo = nil
             startHeartbeat()
             notify(.started)
         }

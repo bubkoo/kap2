@@ -17,6 +17,13 @@ enum MediaInputs {
 
     static var microphones: [AVCaptureDevice] { microphoneDiscovery.devices.filter(\.isConnected) }
 
+    static func screenMicrophoneID(preferred: String?, availableIDs: [String] = microphones.map(\.uniqueID),
+                                   systemDefaultID: String? = AVCaptureDevice.default(for: .audio)?.uniqueID) throws -> String {
+        if let preferred, availableIDs.contains(preferred) { return preferred }
+        guard let systemDefaultID else { throw MediaCaptureError.microphoneUnavailable }
+        return systemDefaultID
+    }
+
     static var usbDevices: [AVCaptureDevice] {
         // Wired iOS screen inputs are external, muxed video and audio capture devices.
         let discovery = deviceDiscovery ?? AVCaptureDevice.DiscoverySession(

@@ -116,7 +116,7 @@ unsafe extern "C" {
     fn kap2_run_command_line();
     fn kap2_initialize_recorder_menu(show_preferences: extern "C" fn());
     fn kap2_configure_preferences_titlebar(window: *mut c_void);
-    fn kap2_reopen_editor() -> bool;
+    fn kap2_reopen(has_visible_windows: bool);
     fn kap2_restore_menu_bar_mode_if_idle();
     fn kap2_set_quit_callback(callback: extern "C" fn());
     fn kap2_audio_preferences() -> i32;
@@ -334,9 +334,7 @@ pub fn run() {
             has_visible_windows,
             ..
         } => {
-            if !unsafe { kap2_reopen_editor() } && !has_visible_windows {
-                show_preferences();
-            }
+            unsafe { kap2_reopen(has_visible_windows) };
         }
         tauri::RunEvent::Opened { urls, .. } => {
             for url in urls.iter().filter(|url| url.scheme() == "kap2") {

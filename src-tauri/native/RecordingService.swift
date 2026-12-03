@@ -154,7 +154,7 @@ final class RecordingService {
             session.pluginOptions = ["fps": Double(settings.captureFPS), "cropArea": apertureArea, "showCursor": settings.showCursor,
                                      "highlightClicks": settings.highlightClicks, "screenId": display?.displayID ?? CGMainDisplayID()]
             if audio.contains(.microphone) {
-                session.pluginOptions["audioDeviceId"] = settings.currentMicrophoneID()
+                session.pluginOptions["audioDeviceId"] = try? MediaInputs.screenMicrophoneID(preferred: settings.microphoneID)
             }
             let services = session.automation == nil ? KapPlugins.shared.enabledServices : []
             if !services.isEmpty {
@@ -201,9 +201,8 @@ final class RecordingService {
         config.queueDepth = max(5, config.queueDepth)
         config.capturesAudio = audio.contains(.system)
         config.captureMicrophone = audio.contains(.microphone)
-        if config.captureMicrophone, let id = options["audioDeviceId"] as? String,
-           MediaInputs.microphones.contains(where: { $0.uniqueID == id }) {
-            config.microphoneCaptureDeviceID = id
+        if config.captureMicrophone {
+            config.microphoneCaptureDeviceID = try MediaInputs.screenMicrophoneID(preferred: options["audioDeviceId"] as? String)
         }
         config.excludesCurrentProcessAudio = true
 

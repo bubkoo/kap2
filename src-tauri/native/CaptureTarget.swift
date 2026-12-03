@@ -9,8 +9,8 @@ struct DisplayCaptureTarget: Codable, Equatable {
     let size: CGSize
     let area: CGRect?
 
-    static func id(for display: SCDisplay) -> String? {
-        guard let uuid = CGDisplayCreateUUIDFromDisplayID(display.displayID)?.takeRetainedValue() else {
+    static func id(for display: CGDirectDisplayID) -> String? {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue() else {
             return nil
         }
         return CFUUIDCreateString(nil, uuid) as String
@@ -22,6 +22,16 @@ struct DisplayCaptureTarget: Codable, Equatable {
         return size == currentSize && [area.minX, area.minY, area.width, area.height].allSatisfy(\.isFinite)
             && AreaGeometry.isRecordable(area)
             && CGRect(origin: .zero, size: currentSize).contains(area)
+    }
+
+    func displayID(in displays: [CGDirectDisplayID]) -> CGDirectDisplayID? {
+        displays.first { matches(uuid: Self.id(for: $0), size: CGDisplayBounds($0).size) }
+    }
+}
+
+extension NSScreen {
+    var captureDisplayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 }
 
@@ -54,13 +64,13 @@ enum CaptureTarget {
         case window(SCWindow)
     }
 
-    init?(selection: CaptureRegion, in content: SCShareableContent) {
+    init?(selection: CaptureRegion) {
         switch selection {
         case let .display(id, area):
-            guard let display = content.displays.first(where: { $0.displayID == id }),
-                  let uuid = DisplayCaptureTarget.id(for: display) else { return nil }
-            let target = DisplayCaptureTarget(uuid: uuid, size: display.frame.size, area: area)
-            guard target.matches(uuid: uuid, size: display.frame.size) else { return nil }
+            guard CGDisplayIsActive(id) != 0, let uuid = DisplayCaptureTarget.id(for: id) else { return nil }
+            let size = CGDisplayBounds(id).size
+            let target = DisplayCaptureTarget(uuid: uuid, size: size, area: area)
+            guard target.matches(uuid: uuid, size: size) else { return nil }
             self = .display(target)
         case let .window(window):
             guard let owner = window.owningApplication?.processID else { return nil }
@@ -72,7 +82,7 @@ enum CaptureTarget {
         switch self {
         case let .display(target):
             guard let display = content.displays.first(where: {
-                target.matches(uuid: DisplayCaptureTarget.id(for: $0), size: $0.frame.size)
+                target.matches(uuid: DisplayCaptureTarget.id(for: $0.displayID), size: $0.frame.size)
             }) else { return nil }
             return .display(display, target.area)
         case let .window(target):
@@ -107,11 +117,10 @@ final class RecentCaptureTarget {
         }
     }
 
-    func availableAreas(in content: SCShareableContent) -> [(display: CGDirectDisplayID, rect: CGRect)] {
+    func availableAreas(in displays: [CGDirectDisplayID]) -> [(display: CGDirectDisplayID, rect: CGRect)] {
         areas.compactMap { target in
-            guard let area = target.area,
-                  case let .display(display, _)? = CaptureTarget.display(target).resolve(in: content) else { return nil }
-            return (display.displayID, area)
+            guard let area = target.area, let display = target.displayID(in: displays) else { return nil }
+            return (display, area)
         }
     }
 

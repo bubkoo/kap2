@@ -68,10 +68,15 @@ func kap2CanQuit() -> Bool {
     Recorder.shared.canQuit()
 }
 
-@_cdecl("kap2_reopen_editor")
+@_cdecl("kap2_reopen")
 @MainActor
-func kap2ReopenEditor() -> Bool {
-    Recorder.shared.reopenEditor()
+func kap2Reopen(_ hasVisibleWindows: Bool) {
+    // A background launch can also send a reopen event.
+    guard NSApp.isActive else { return }
+    let recorder = Recorder.shared
+    if !recorder.reopenEditor(), !hasVisibleWindows {
+        recorder.chooseRegion()
+    }
 }
 
 @_cdecl("kap2_restore_menu_bar_mode_if_idle")
@@ -99,7 +104,7 @@ final class Recorder {
         editor.onImport = { [weak self] urls in self?.importRecordings(urls) }
         return editor
     }()
-    private lazy var history = LibraryWindow { [weak self] url in self?.editor.showRecording(url) }
+    private lazy var history = LibraryWindow { [weak self] url in self?.openOriginal(url) }
     let recordings = RecordingService()
     private var recovery: RecordingRecovery { recordings.recovery }
     private var recordingOverlay: RecordingSelectionOverlay?
@@ -172,21 +177,18 @@ final class Recorder {
                 guard await PermissionHelpPanel.requestAccess(to: .screen) else { return }
             }
         }
-        guard !Task.isCancelled else { return }
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        } catch {
-            if !Task.isCancelled { showAlert(L10n.text("recording.sourcesError"), detail: L10n.describe(error)) }
-            return
-        }
         guard !Task.isCancelled, !recovery.isSaving else { return }
-        let initial = recent.target?.resolve(in: content, requireSameTitle: true)
-        let picker = RegionPicker(initial: initial, recentAreas: recent.availableAreas(in: content)) { [weak self] region, overlay in
+        // Area and display selection only need the current screen geometry.
+        let displays = NSScreen.screens.compactMap(\.captureDisplayID)
+        let initial: CaptureRegion?
+        if case .display(let display) = recent.target {
+            initial = display.displayID(in: displays).map { .display($0, display.area) }
+        } else { initial = nil }
+        let picker = RegionPicker(initial: initial, recentAreas: recent.availableAreas(in: displays)) { [weak self] region, overlay in
             guard let self else { overlay?.close(); return }
             self.picker = nil
             guard let region else { self.publishState(); return }
-            guard let target = CaptureTarget(selection: region, in: content) else {
+            guard let target = CaptureTarget(selection: region) else {
                 overlay?.close()
                 self.publishState()
                 self.showAlert(L10n.text("recording.targetUnavailable"), detail: L10n.text("recording.chooseAvailableTarget"))
@@ -196,7 +198,14 @@ final class Recorder {
         }
         self.picker = picker
         NSApp.activate(ignoringOtherApps: true)
-        picker.show()
+        if case .window(let target) = recent.target {
+            picker.show(restoringWindow: {
+                let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                return content?.windows.first { target.matches($0, requireSameTitle: true) }
+            })
+        } else {
+            picker.show()
+        }
     }
 
     private func confirmCapture(_ target: CaptureTarget, region: CaptureRegion, overlay: RecordingSelectionOverlay?) {
@@ -209,16 +218,10 @@ final class Recorder {
                 committingSelection = false
                 publishState()
             }
-            var audio = AudioSources(rawValue: kap2AudioPreferences())
-            if audio.contains(.microphone) {
-                let granted = await Self.authorize(.audio)
-                guard !Task.isCancelled else { return }
-                if !granted {
-                    guard showPermissionHelp(.microphone) else { return }
-                    audio.remove(.microphone)
-                    kap2SetAudioPreferences(audio.rawValue)
-                }
-            }
+            let preferredAudio = AudioSources(rawValue: kap2AudioPreferences())
+            guard let audio = await Self.audioForScreenCapture(preferredAudio,
+                authorizeMicrophone: { await Self.authorize(.audio) },
+                continueWithoutMicrophone: { self.showPermissionHelp(.microphone) }) else { return }
             guard await waitForCountdown(region: region) else { return }
             start(.screen(target, audio), overlay: pendingOverlay)
             pendingOverlay = nil
@@ -262,6 +265,17 @@ final class Recorder {
     private static func authorize(_ type: AVMediaType) async -> Bool {
         let status = AVCaptureDevice.authorizationStatus(for: type)
         return status == .notDetermined ? await AVCaptureDevice.requestAccess(for: type) : status == .authorized
+    }
+
+    static func audioForScreenCapture(_ preferred: AudioSources, authorizeMicrophone: () async -> Bool,
+                                      continueWithoutMicrophone: () -> Bool) async -> AudioSources? {
+        guard preferred.contains(.microphone) else { return preferred }
+        let granted = await authorizeMicrophone()
+        guard !Task.isCancelled else { return nil }
+        if granted { return preferred }
+        guard continueWithoutMicrophone() else { return nil }
+        // The permission dialog changes the current capture's inputs.
+        return preferred.subtracting(.microphone)
     }
 
     private func start(_ source: RecordingSource, overlay: RecordingSelectionOverlay? = nil) {
@@ -328,6 +342,12 @@ final class Recorder {
     private func recordingChanged(_ event: RecordingService.Event) {
         switch event {
         case .changed:
+            switch recordings.active?.phase {
+            case .recording, .pausing, .paused, .resuming:
+                recordingOverlay?.setStopAction { [weak self] in self?.stop() }
+            default:
+                recordingOverlay?.setStopAction(nil)
+            }
             publishState()
         case .startedTarget(let target):
             recent.remember(target)
@@ -395,7 +415,10 @@ final class Recorder {
     func showHistory() { history.present() }
     func importRecordings(_ urls: [URL]) { history.importFiles(urls) }
     func chooseVideo() { history.chooseFiles() }
-    func openOriginal(_ url: URL) { editor.showRecording(url) }
+    func openOriginal(_ url: URL) {
+        dismissPicker()
+        editor.showRecording(url)
+    }
 
     func reopenEditor() -> Bool {
         guard NSApp.activationPolicy() == .regular, let window = editor.window,
