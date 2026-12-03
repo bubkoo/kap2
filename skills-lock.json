@@ -1,0 +1,29 @@
+{
+  "skills": {
+    "diagnosing-bugs": {
+      "commit": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+      "computedHash": "87c78ae966e591f9ceb177789cc5cc9de69277cd26679ffd36ca5300f430d513",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/diagnosing-bugs/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "macos-development": {
+      "commit": "f9589828e222113d49c7bff417c33038802856ff",
+      "computedHash": "6f21a05dd24e1bf497b0a9e2b0623b5f4f7f54d16a9d5c586e7771a90b96e8ee",
+      "installMode": "copy",
+      "skillPath": "skills/macos/SKILL.md",
+      "source": "rshankras/claude-code-apple-skills",
+      "sourceType": "github"
+    },
+    "tdd": {
+      "commit": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+      "computedHash": "e3e0f78ff1c2d52ffefa0378baa1e80e129d359288cf9a56f4e59afcd2aac86c",
+      "installMode": "copy",
+      "skillPath": "skills/engineering/tdd/SKILL.md",
+      "source": "mattpocock/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
