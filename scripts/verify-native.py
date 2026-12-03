@@ -1,0 +1,124 @@
+"""Run the native regressions with isolated media and history fixtures."""
+
+import argparse
+import os
+import platform
+import plistlib
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(*command, env=None, timeout=None):
+    print(f"+ {shlex.join([str(arg) for arg in command])}", flush=True)
+    subprocess.run(command, cwd=ROOT, env=env, check=True, timeout=timeout)
+
+
+def run_swift_check(work, name, *sources):
+    binary = work / name
+    run("xcrun", "swiftc", "-swift-version", "6", "-target", "arm64-apple-macosx15.0",
+        *(f"src-tauri/native/{source}.swift" for source in sources),
+        f"scripts/{name}.swift", "-o", binary)
+    run(binary, work)
+    return binary
+
+
+def verify_av1_fallback(work, exporter):
+    shadow = work / "ffmpeg-without-av1"
+    shadow.mkdir()
+    ffmpeg = shadow / "ffmpeg"
+    ffmpeg.write_text('#!/bin/sh\nprintf "Encoders:\\n V..... libvpx-vp9 VP9\\n"\n')
+    ffmpeg.chmod(0o700)
+    path = os.pathsep.join((str(shadow), os.environ.get("PATH", "")))
+    run(exporter, work, "--av1-fallback", env=dict(os.environ, PATH=path))
+    run("ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", work / "av1-fallback.mp4", "-f", "null", "-")
+
+
+def verify_window_flow(work, fixture):
+    app = work / "Kap2 Window Check.app"
+    binary = app / "Contents" / "MacOS" / "verify-window-flow"
+    binary.parent.mkdir(parents=True)
+    profile = work / "window-check-home"
+    profile.mkdir()
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleExecutable": binary.name,
+        "CFBundleIdentifier": f"com.bubkoo.kap2.qa.{work.name.replace('_', '-')}",
+        "CFBundleName": "Kap2 Window Check",
+        "CFBundlePackageType": "APPL",
+        "CFBundleVersion": "1",
+        "LSEnvironment": {"CFFIXED_USER_HOME": str(profile)},
+        "LSUIElement": True,
+    }))
+    native = sorted(file.relative_to(ROOT) for file in (ROOT / "src-tauri/native").rglob("*.swift"))
+    run("xcrun", "swiftc", "-swift-version", "6", "-target", "arm64-apple-macosx15.0",
+        "-parse-as-library", *native, "src-tauri/control/ControlProtocol.swift",
+        "src-tauri/control/ControlSocket.swift", "scripts/verify-window-flow.swift", "-o", binary)
+    run("codesign", "--sign", "-", app)
+    run(binary, profile, fixture, env=dict(os.environ, CFFIXED_USER_HOME=str(profile)), timeout=35)
+
+
+def run_state_tests(fixture):
+    developer = os.environ.get("DEVELOPER_DIR") or subprocess.check_output(
+        ["xcode-select", "-p"], text=True,
+    ).strip()
+    arguments = ["xcrun", "swift", "test", "--package-path", "src-tauri", "--disable-xctest"]
+    developer_path = Path(developer)
+    if developer_path.name == "CommandLineTools":
+        frameworks = str(developer_path / "Library/Developer/Frameworks")
+        macros = str(developer_path / "usr/lib/swift/host/plugins/testing")
+        # CLT 26.2 supplies Testing and its macros outside the default paths.
+        # Its Foundation cross-import overlay has no Swift module.
+        arguments += [
+            "-Xswiftc", "-F", "-Xswiftc", frameworks,
+            "-Xswiftc", "-plugin-path", "-Xswiftc", macros,
+            "-Xswiftc", "-Xfrontend", "-Xswiftc", "-disable-cross-import-overlays",
+            "-Xlinker", "-F", "-Xlinker", frameworks,
+            "-Xlinker", "-rpath", "-Xlinker", frameworks,
+        ]
+    run(*arguments, env=dict(os.environ, KAP2_TEST_MEDIA=str(fixture)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fixture-out", type=Path, metavar="FILE",
+                        help="Save the generated MP4 for the CI installer check.")
+    parser.add_argument("--desktop-windows", action="store_true",
+                        help="Also verify reopen and file-open events on the active Mac desktop.")
+    args = parser.parse_args()
+    if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+        parser.error("Native regressions require Apple Silicon macOS.")
+    missing = [tool for tool in ("xcrun", "node", "ffmpeg", "ffprobe") if not shutil.which(tool)]
+    if missing:
+        parser.error(f"Missing required tools: {', '.join(missing)}")
+
+    with TemporaryDirectory(prefix="kap2-native-") as directory:
+        work = Path(directory)
+        fixture = work / "fixture.mp4"
+        run("ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=960x540:r=30",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+            "-t", "8", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", fixture)
+        run("ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=960x540:r=30",
+            "-t", "16", "-c:v", "libx264", "-preset", "ultrafast", "-g", "480", "-keyint_min", "480",
+            "-sc_threshold", "0", work / "long-gop.mp4")
+        run("node", "scripts/localizations.mjs", "--output", work)
+        run_state_tests(fixture)
+        run("python3", "scripts/verify-recording-recovery.py")
+        run("python3", "scripts/verify-recording-join.py")
+        run_swift_check(work, "verify-history", "Localization", "RecordingLibrary")
+        exporter = run_swift_check(work, "verify-export", "Localization", "VideoExport", "VideoPreview", "ExternalTool")
+        verify_av1_fallback(work, exporter)
+        run("python3", "scripts/verify-export-output.py", work / "cropped.mp4")
+        if args.desktop_windows:
+            verify_window_flow(work, fixture)
+        if args.fixture_out:
+            with fixture.open("rb") as source, args.fixture_out.open("xb") as destination:
+                shutil.copyfileobj(source, destination)
+
+
+if __name__ == "__main__":
+    main()

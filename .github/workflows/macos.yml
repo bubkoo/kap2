@@ -56,34 +56,12 @@ jobs:
             brew install ffmpeg
           fi
           npm ci
-      - name: Run regressions
+      - name: Check source
         run: |
           cargo fmt --manifest-path src-tauri/Cargo.toml --check
-          npm run check:localization
-          python3 scripts/verify-recording-recovery.py
-          python3 scripts/verify-recording-join.py
-          history_test=$(mktemp -d)
-          node scripts/localizations.mjs --output "$history_test"
-          xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
-            src-tauri/native/{Localization,RecordingLibrary}.swift scripts/verify-history.swift \
-            -o "$history_test/verify-history"
-          "$history_test/verify-history"
-      - name: Generate an audio and video fixture
-        run: |
-          ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=s=960x540:r=30' \
-            -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
-            -t 8 -c:v libx264 -preset ultrafast -c:a aac "$RUNNER_TEMP/fixture.mp4"
-      - name: Verify recording state and Agent authorization
-        env:
-          KAP2_TEST_MEDIA: ${{ runner.temp }}/fixture.mp4
-        run: xcrun swift test --package-path src-tauri --disable-xctest
-      - name: Verify successful and canceled exports
-        run: |
-          xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
-            src-tauri/native/{Localization,VideoExport,VideoPreview,ExternalTool}.swift scripts/verify-export.swift \
-            -o "$RUNNER_TEMP/verify-export"
-          "$RUNNER_TEMP/verify-export" "$RUNNER_TEMP"
-          python3 scripts/verify-export-output.py "$RUNNER_TEMP/cropped.mp4"
+          npm run check
+      - name: Verify recording, export, history and Agent authorization
+        run: npm run verify:native -- --fixture-out "$RUNNER_TEMP/fixture.mp4"
       - name: Build and inspect the Apple Silicon installer
         run: bash scripts/package-macos.sh preview
       - name: Verify bundled language selection and fallback

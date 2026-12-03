@@ -1,15 +1,36 @@
 import AVFoundation
 import Foundation
+import ImageIO
 
 @main
 struct VerifyExport {
+    @MainActor
     static func main() async throws {
         let directory = URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory)
         let source = directory.appending(path: "fixture.mp4")
+        if CommandLine.arguments.contains("--av1-fallback") {
+            var updates: [VideoExport.ProgressUpdate] = []
+            try await VideoExport.av1.write(source: source, destination: directory.appending(path: "av1-fallback.mp4"),
+                range: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1)),
+                size: ExportSize(width: 128, height: 72), fps: 12) { updates.append($0) }
+            verifyProgress(updates)
+            print("PASS AV1 export reported progress and skipped FFmpeg without an AV1 encoder")
+            return
+        }
         let cropped = directory.appending(path: "cropped.mp4")
+        var mp4Progress: [VideoExport.ProgressUpdate] = []
         try await VideoExport.mp4.write(source: source, destination: cropped,
             range: CMTimeRange(start: CMTime(value: 2, timescale: 1), duration: CMTime(value: 3, timescale: 1)),
-            crop: CGRect(x: 240, y: 120, width: 480, height: 270))
+            crop: CGRect(x: 240, y: 120, width: 480, height: 270)) { update in
+                precondition(!FileManager.default.fileExists(atPath: cropped.path))
+                mp4Progress.append(update)
+            }
+        verifyProgress(mp4Progress)
+
+        try await verifyShortGIF(source: source, destination: directory.appending(path: "short.gif"), start: 1)
+        let longGOP = directory.appending(path: "long-gop.mp4")
+        try await verifyShortGIF(source: longGOP, destination: directory.appending(path: "late.gif"), start: 11)
+        try await verifySampledGIF(source: longGOP, destination: directory.appending(path: "sampled.gif"))
 
         let destination = directory.appending(path: "existing.webm")
         let previous = Data("Existing export".utf8)
@@ -52,5 +73,55 @@ struct VerifyExport {
         let retained = try Data(contentsOf: exclusive)
         precondition(retained == previous)
         print("PASS exclusive export preserved the existing destination")
+    }
+
+    @MainActor
+    static func verifyShortGIF(source: URL, destination: URL, start: Int64) async throws {
+        let range = CMTimeRange(start: CMTime(value: start, timescale: 1), duration: CMTime(value: 5, timescale: 2))
+        let settings = GIFSettings(fps: 30, outputSize: ExportSize(width: 128, height: 72), loops: false)
+        let estimate = try await VideoExport.estimateGIF(source: source, range: range, settings: settings)
+        var updates: [VideoExport.ProgressUpdate] = []
+        try await VideoExport.gif.write(source: source, destination: destination, range: range, gifSettings: settings) {
+            updates.append($0)
+        }
+        verifyProgress(updates, needsIntermediateUpdate: true)
+        let actual = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        precondition(estimate == Int64(actual), "The GIF estimate was \(estimate) bytes, exported \(actual) bytes")
+        guard let gif = CGImageSourceCreateWithURL(destination as CFURL, nil) else { fatalError("Could not open GIF") }
+        precondition(CGImageSourceGetCount(gif) == 75, "The 2.5-second GIF dropped frames")
+        print("PASS GIF at \(start)s reported progress and estimated all 75 frames (\(actual) bytes)")
+    }
+
+    static func verifyProgress(_ updates: [VideoExport.ProgressUpdate], needsIntermediateUpdate: Bool = false) {
+        precondition(updates.first == .encoding(0) && updates.last == .finishing)
+        var previous = -1.0
+        for update in updates.dropLast() {
+            guard case .encoding(let fraction) = update else { fatalError("Unexpected finishing update") }
+            precondition(fraction > previous && fraction <= 1)
+            previous = fraction
+        }
+        if needsIntermediateUpdate {
+            precondition(updates.contains { update in
+                if case .encoding(let fraction) = update { return fraction > 0 && fraction < 1 }
+                return false
+            })
+        }
+    }
+
+    static func verifySampledGIF(source: URL, destination: URL) async throws {
+        let range = CMTimeRange(start: CMTime(value: 7, timescale: 2), duration: CMTime(value: 8, timescale: 1))
+        let settings = GIFSettings(fps: 12, outputSize: ExportSize(width: 160, height: 90), loops: true, lossy: true)
+        let crop = CGRect(x: 160, y: 96, width: 640, height: 360)
+        let estimate = try await VideoExport.estimateGIF(source: source, range: range, settings: settings, crop: crop)
+        try await VideoExport.gif.write(source: source, destination: destination, range: range,
+                                        gifSettings: settings, crop: crop)
+        let actual = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        precondition(estimate > 0 && actual > 0 && Double(abs(estimate - Int64(actual))) / Double(actual) < 0.15,
+                     "The representative GIF estimate was \(estimate) bytes, exported \(actual) bytes")
+        guard let gif = CGImageSourceCreateWithURL(destination as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(gif, 0, nil) else { fatalError("Could not decode GIF") }
+        precondition(CGImageSourceGetCount(gif) == 96 && image.width == 160 && image.height == 90,
+                     "The cropped GIF changed frame count or output dimensions")
+        print("PASS the sampled GIF estimate was \(estimate) bytes for a \(actual)-byte cropped export")
     }
 }
