@@ -2,11 +2,6 @@ import AppKit
 import UniformTypeIdentifiers
 
 @MainActor
-private final class RecoveryDocumentView: NSView {
-    override var isFlipped: Bool { true }
-}
-
-@MainActor
 final class RecoveryWindow: NSWindowController {
     private let recovery: RecordingRecovery
     private let onOpen: (URL) -> Void
@@ -45,7 +40,7 @@ final class RecoveryWindow: NSWindowController {
         list.spacing = 10
         list.edgeInsets = NSEdgeInsets(top: 8, left: listInset, bottom: 8, right: listInset)
         list.translatesAutoresizingMaskIntoConstraints = false
-        let document = RecoveryDocumentView()
+        let document = HistoryDocumentView()
         document.addSubview(list)
         scroll.documentView = document
         document.translatesAutoresizingMaskIntoConstraints = false
@@ -197,7 +192,7 @@ final class RecoveryWindow: NSWindowController {
                 detail.widthAnchor.constraint(equalTo: labels.widthAnchor).isActive = true
             }
             let primary = button(record.output != nil ? "Open Video" : (record.phase == .failed ? "Retry Save" : "Recover"), record.id, #selector(recover(_:)))
-            primary.isEnabled = record.output != nil || (!recovery.isSaving && recovery.activeCaptureID == nil && record.hasRecoveryCandidates)
+            primary.isEnabled = record.output != nil || recovery.canRecover(record)
             let alternate = button("Save As…", record.id, #selector(saveAs(_:)))
             alternate.isHidden = record.output != nil || active || saving
             alternate.isEnabled = record.output == nil && primary.isEnabled

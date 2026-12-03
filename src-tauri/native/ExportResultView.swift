@@ -3,15 +3,23 @@ import AVKit
 
 @MainActor
 final class ExportResultView: NSView {
+    private static let footerHeight: CGFloat = 72
+    private static let previewGap: CGFloat = 12
+    static let minimumSize = CGSize(width: 448, height: 88 + footerHeight + previewGap)
+
+    private let previewArea = NSView()
+    private let media = NSView()
     private let video = AVPlayerView()
     private let image = NSImageView()
     private let progress = NSProgressIndicator()
-    private let status = NSTextField(wrappingLabelWithString: "")
+    private let status = NSTextField(labelWithString: "")
+    private let fileSize = NSTextField(labelWithString: "")
     private let actions = NSStackView()
     private let cancel = NSButton()
     private let retry = NSButton()
     private var url: URL?
     private var previewTask: Task<Void, Never>?
+    private var outputPixels = CGSize.zero
 
     var onBack: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -20,6 +28,9 @@ final class ExportResultView: NSView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         let back = NSButton(title: "Back to Editing", target: self, action: #selector(goBack))
+        back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)
+        back.imagePosition = .imageLeading
+        back.bezelStyle = .rounded
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         cancel.title = "Cancel Export"
@@ -28,18 +39,14 @@ final class ExportResultView: NSView {
         retry.title = "Retry…"
         retry.target = self
         retry.action = #selector(retryExport)
-        let header = NSStackView(views: [back, spacer, cancel, retry])
-        header.alignment = .centerY
-        header.setHuggingPriority(.defaultHigh, for: .vertical)
-
-        let media = NSView()
+        previewArea.addSubview(media)
         media.wantsLayer = true
         media.layer?.backgroundColor = NSColor.black.cgColor
-        media.layer?.cornerRadius = 20
+        media.layer?.cornerRadius = 14
         media.layer?.masksToBounds = true
         video.controlsStyle = .inline
         video.videoGravity = .resizeAspect
-        image.imageScaling = .scaleProportionallyUpOrDown
+        image.imageScaling = .scaleProportionallyDown
         image.animates = true
         for view in [video as NSView, image] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -62,45 +69,83 @@ final class ExportResultView: NSView {
             progress.centerYAnchor.constraint(equalTo: media.centerYAnchor)
         ])
 
-        status.maximumNumberOfLines = 3
         status.lineBreakMode = .byTruncatingMiddle
-        actions.addArrangedSubview(NSButton(title: "Copy File", target: self, action: #selector(copyFile)))
-        actions.addArrangedSubview(NSButton(title: "Open", target: self, action: #selector(openFile)))
-        actions.addArrangedSubview(NSButton(title: "Show in Finder", target: self, action: #selector(revealFile)))
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        fileSize.textColor = .secondaryLabelColor
+        fileSize.setContentHuggingPriority(.required, for: .horizontal)
+        fileSize.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let metadata = NSStackView(views: [status, fileSize])
+        metadata.alignment = .centerY
+        metadata.spacing = 12
+        for (title, action) in [("Copy File", #selector(copyFile)), ("Open", #selector(openFile)),
+                                ("Show in Finder", #selector(revealFile))] {
+            let button = NSButton(title: title, target: self, action: action)
+            button.bezelStyle = .rounded
+            actions.addArrangedSubview(button)
+        }
         actions.spacing = 8
-        let footer = Kap2SurfaceStack(views: [status, actions])
+        let buttons = NSStackView(views: [back, spacer, actions, cancel, retry])
+        buttons.alignment = .centerY
+        buttons.spacing = 8
+        let footer = Kap2SurfaceStack(views: [metadata, buttons])
         footer.orientation = .vertical
         footer.alignment = .leading
         footer.spacing = 8
-        let inset: CGFloat = 14
+        let inset: CGFloat = 12
         footer.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
-        footer.style(cornerRadius: 18)
-        footer.setHuggingPriority(.defaultHigh, for: .vertical)
+        footer.style(cornerRadius: 16)
 
-        let content = NSStackView(views: [header, media, footer])
-        content.orientation = .vertical
-        content.alignment = .leading
-        content.spacing = 12
-        content.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(content)
+        for view in [previewArea, footer] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
         NSLayoutConstraint.activate([
-            content.topAnchor.constraint(equalTo: topAnchor),
-            content.leadingAnchor.constraint(equalTo: leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor),
-            media.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
-            status.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -2 * inset)
-        ] + [header, media, footer].map { $0.widthAnchor.constraint(equalTo: content.widthAnchor) })
+            previewArea.leadingAnchor.constraint(equalTo: leadingAnchor),
+            previewArea.trailingAnchor.constraint(equalTo: trailingAnchor),
+            previewArea.topAnchor.constraint(equalTo: topAnchor),
+            footer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            footer.topAnchor.constraint(equalTo: previewArea.bottomAnchor, constant: Self.previewGap),
+            footer.bottomAnchor.constraint(equalTo: bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: Self.footerHeight),
+            metadata.widthAnchor.constraint(equalTo: footer.widthAnchor, constant: -2 * inset),
+            buttons.widthAnchor.constraint(equalTo: metadata.widthAnchor)
+        ])
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func begin(format: VideoExport) {
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let bounds = previewArea.bounds
+        let fitted = VideoPreview.fittedSize(outputPixels, in: bounds.size, at: window?.backingScaleFactor ?? 1)
+        let size = url == nil ? CGSize(width: max(min(88, bounds.width), fitted.width),
+                                      height: max(min(64, bounds.height), fitted.height)) : fitted
+        media.frame = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                             width: size.width, height: size.height)
+    }
+
+    func preferredSize(in available: CGSize, at backingScale: CGFloat) -> CGSize {
+        let footer = Self.footerHeight + Self.previewGap
+        let limit = CGSize(width: available.width, height: available.height - footer)
+        let preview = VideoPreview.fittedSize(outputPixels, in: limit, at: backingScale)
+        return CGSize(width: min(available.width, max(Self.minimumSize.width, ceil(preview.width))),
+                      height: min(available.height, max(Self.minimumSize.height, ceil(preview.height) + footer)))
+    }
+
+    func begin(format: VideoExport, size: CGSize) {
         clearPreview()
+        outputPixels = size
+        needsLayout = true
         retry.isHidden = true
         cancel.isHidden = false
         cancel.isEnabled = true
-        status.stringValue = "Exporting \(format.title)…"
+        updateStatus("Exporting \(format.title)…")
         progress.startAnimation(nil)
     }
 
@@ -109,18 +154,19 @@ final class ExportResultView: NSView {
         progress.stopAnimation(nil)
         cancel.isHidden = true
         retry.isHidden = false
-        status.stringValue = message
+        updateStatus(message)
     }
 
     func updateProgress(_ message: String, _ fraction: Double?) {
         guard cancel.isEnabled, !cancel.isHidden else { return }
-        status.stringValue = fraction.map { message + " · " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? message
+        updateStatus(fraction.map { message + " · " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? message)
     }
 
     func show(_ url: URL, format: VideoExport, status message: String? = nil) {
         progress.stopAnimation(nil)
         cancel.isHidden = true
         self.url = url
+        needsLayout = true
         actions.isHidden = false
         if format.isAnimatedImage {
             image.image = NSImage(contentsOf: url)
@@ -137,13 +183,14 @@ final class ExportResultView: NSView {
                 } else {
                     image.image = NSImage(systemSymbolName: "film", accessibilityDescription: "Exported Video")
                     image.isHidden = false
-                    status.stringValue += " · Use Open to play this format."
+                    updateStatus(status.stringValue + " · Use Open to play this format.")
                 }
             }
         }
         let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
-        let size = bytes.map { " · " + ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
-        status.stringValue = [message, url.lastPathComponent + size].compactMap { $0 }.joined(separator: " · ")
+        fileSize.stringValue = bytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? ""
+        fileSize.isHidden = bytes == nil
+        updateStatus([message, url.lastPathComponent].compactMap { $0 }.joined(separator: " · "))
     }
 
     func pause() { video.player?.pause() }
@@ -165,7 +212,14 @@ final class ExportResultView: NSView {
         image.image = nil
         image.isHidden = true
         actions.isHidden = true
+        fileSize.isHidden = true
         url = nil
+        needsLayout = true
+    }
+
+    private func updateStatus(_ message: String) {
+        status.stringValue = message
+        status.toolTip = message
     }
 
     @objc private func goBack() { onBack?() }
@@ -173,7 +227,7 @@ final class ExportResultView: NSView {
 
     @objc private func cancelExport() {
         cancel.isEnabled = false
-        status.stringValue = "Canceling export…"
+        updateStatus("Canceling export…")
         onCancel?()
     }
 
@@ -181,11 +235,11 @@ final class ExportResultView: NSView {
         guard let url else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        status.stringValue = pasteboard.writeObjects([url as NSURL]) ? "Copied \(url.lastPathComponent)" : "Could not copy the file"
+        updateStatus(pasteboard.writeObjects([url as NSURL]) ? "Copied \(url.lastPathComponent)" : "Could not copy the file")
     }
 
     @objc private func openFile() {
-        if let url, !NSWorkspace.shared.open(url) { status.stringValue = "Could not open the exported file" }
+        if let url, !NSWorkspace.shared.open(url) { updateStatus("Could not open the exported file") }
     }
 
     @objc private func revealFile() {

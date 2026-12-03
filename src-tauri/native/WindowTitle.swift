@@ -45,6 +45,26 @@ func makeHistoryWindow(_ title: String) -> NSWindow {
 }
 
 @MainActor
+final class HistoryDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor
+private let historyDateFormatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    formatter.timeZone = .autoupdatingCurrent
+    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    return formatter
+}()
+
+@MainActor
+func historyTimestamp(_ date: Date) -> String {
+    historyDateFormatter.string(from: date)
+}
+
+@MainActor
 private final class CenteredTitleToolbar: NSToolbar, NSToolbarDelegate {
     private static let titleID = NSToolbarItem.Identifier("WindowTitle")
     let label: NSTextField

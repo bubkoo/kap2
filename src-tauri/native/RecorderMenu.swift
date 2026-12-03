@@ -2,7 +2,7 @@ import AppKit
 import AVFoundation
 
 enum RecorderStatus {
-    case ready, selecting, starting, recording, saving, paused, pausing, resuming, recovery,
+    case ready, selecting, countingDown, starting, recording, saving, paused, pausing, resuming, recovery,
          stopping, stopDelayed, saveDelayed, pauseDelayed, startDelayed
 }
 
@@ -73,6 +73,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         self.status = status
         let (symbol, label, help) = switch status {
         case .selecting: ("viewfinder", "Choosing Source", "Show Recording Controls")
+        case .countingDown: ("timer", "Recording Countdown", "Click to cancel recording.")
         case .starting: ("ellipsis.circle", "Starting", "Stop Recording")
         case .recording: ("stop.circle.fill", "Recording", "Click to stop. Option-click to pause.")
         case .saving: ("ellipsis.circle", "Saving", "View Recording Recovery")
@@ -194,6 +195,9 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             menu.addItem(item("USB Device…", .device))
             menu.addItem(.separator())
             addOptions(to: menu, applicationMenu: applicationMenu)
+        case .countingDown:
+            addStatusLabel(to: menu)
+            menu.addItem(item("Cancel Recording", .stop))
         case .starting, .pausing, .resuming, .pauseDelayed, .startDelayed:
             addStatusLabel(to: menu)
             menu.addItem(item("Stop Recording", .stop))
@@ -217,9 +221,15 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         if !applicationMenu { menu.addItem(item("Open Video…", .openVideo, key: "o")) }
-        menu.addItem(item("Recording History", .history))
-        menu.addItem(item("Export History", .exportHistory))
-        menu.addItem(item("Recording Recovery", .recovery))
+        let recordingHistory = item("Recording History", .history)
+        recordingHistory.isEnabled = RecordingLibrary.shared.hasVisibleEntries
+        menu.addItem(recordingHistory)
+        let exportHistory = item("Export History", .exportHistory)
+        exportHistory.isEnabled = ExportHistory.shared.hasVisibleEntries
+        menu.addItem(exportHistory)
+        let recovery = item("Recording Recovery", .recovery)
+        recovery.isEnabled = Recorder.shared.recordings.recovery.hasRecoverableRecordings
+        menu.addItem(recovery)
         menu.addItem(item("Open Recordings Folder", .folder))
 
         menu.addItem(.separator())
