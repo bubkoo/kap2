@@ -43,9 +43,15 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
     }
 
     private var captureWindowVisible: Bool {
-        NSApp.windows.contains {
-            $0.isVisible && ($0 is PermissionHelpPanel || $0.title == L10n.text("recording.toolbar"))
-        }
+        recorderToolbarVisible || permissionGuideVisible
+    }
+
+    private var recorderToolbarVisible: Bool {
+        NSApp.windows.contains { $0.isVisible && $0.title == L10n.text("recording.toolbar") }
+    }
+
+    private var permissionGuideVisible: Bool {
+        NSApp.windows.contains { $0.isVisible && $0 is PermissionHelpPanel }
     }
 
     private var editor: NSWindow? {
@@ -59,9 +65,18 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
                     "A background reopen started the capture interface.")
         print("PASS background reopen keeps the capture windows closed")
 
+        let screenAccess = RecordingPermission.screen.isGranted
         try await reopen()
         try await waitFor("A foreground reopen did not show a capture window.") { self.captureWindowVisible }
-        print("PASS foreground reopen presents the selector or screen permission guide")
+        if screenAccess {
+            try require(recorderToolbarVisible && !permissionGuideVisible,
+                        "A foreground reopen with screen recording permission should show the recording toolbar.")
+            print("PASS foreground reopen shows the recording toolbar with screen recording permission")
+        } else {
+            try require(permissionGuideVisible && !recorderToolbarVisible,
+                        "A foreground reopen without screen recording permission should show the permission guide.")
+            print("PASS foreground reopen shows the permission guide when screen recording requires authorization")
+        }
 
         try open([fixture.path])
         try await waitFor("Opening the fixture did not show the editor.") { self.editor != nil }
@@ -81,6 +96,7 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
         try await verifyMinimizedEditor(openedEditor)
         openedEditor.close()
         try await verifyPendingWindowRestore()
+        try await verifyDismissedWindowRestore()
     }
 
     private func verifyMinimizedEditor(_ window: NSWindow) async throws {
@@ -145,6 +161,37 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
         } else {
             try require(false, "The window lookup overwrote the selected full-screen recording mode.")
         }
+    }
+
+    private func verifyDismissedWindowRestore() async throws {
+        var pendingLookup: CheckedContinuation<Void, Never>?
+        var lookupWasCanceled: Bool?
+        var dismissals = 0
+        let picker = RegionPicker(initial: nil, recentAreas: []) { region, overlay in
+            if region == nil { dismissals += 1 }
+            overlay?.close()
+        }
+        picker.show {
+            await withCheckedContinuation { pendingLookup = $0 }
+            let wasCanceled = Task.isCancelled
+            // Observe the completed main-actor job, including any changes it made to the picker.
+            DispatchQueue.main.async { lookupWasCanceled = wasCanceled }
+            return nil
+        }
+        defer {
+            picker.finish(nil)
+            pendingLookup?.resume()
+        }
+
+        try await waitFor("The dismissed window check did not start its lookup.") { pendingLookup != nil }
+        try require(recorderToolbarVisible, "The toolbar did not show before dismissal.")
+        picker.finish(nil)
+        pendingLookup?.resume()
+        pendingLookup = nil
+        try await waitFor("The dismissed window lookup did not finish.") { lookupWasCanceled != nil }
+        try require(lookupWasCanceled == true && !recorderToolbarVisible && dismissals == 1,
+                    "A dismissed picker kept its lookup active or showed recording controls again.")
+        print("PASS dismissing the picker cancels the window lookup and keeps the toolbar closed")
     }
 
     private func button(_ title: String, in view: NSView) -> NSButton? {
