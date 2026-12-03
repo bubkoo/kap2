@@ -94,19 +94,19 @@ main {
 }
 
 .settings-tab-icon[data-icon="general"] {
-  --icon: url("./assets/preferences-general.png");
+  --icon: url("./assets/preferences-general.svg");
   --icon-fill: light-dark(#657083, #737e91);
 }
 .settings-tab-icon[data-icon="recording"] {
-  --icon: url("./assets/preferences-recording.png");
+  --icon: url("./assets/preferences-recording.svg");
   --icon-fill: light-dark(#c63d48, #be4550);
 }
 .settings-tab-icon[data-icon="export"] {
-  --icon: url("./assets/preferences-export.png");
+  --icon: url("./assets/preferences-export.svg");
   --icon-fill: light-dark(#256bc3, #326dc0);
 }
 .settings-tab-icon[data-icon="plugins"] {
-  --icon: url("./assets/preferences-plugins.png");
+  --icon: url("./assets/preferences-plugins.svg");
   --icon-fill: light-dark(#7756bd, #815dc0);
 }
 
