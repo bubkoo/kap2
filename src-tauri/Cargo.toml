@@ -30,3 +30,7 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[profile.release.build-override]
+# macOS 27 rejects proc-macro libraries stripped by the older Rust toolchain.
+strip = "none"

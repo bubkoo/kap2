@@ -906,9 +906,18 @@ final class Editor: NSWindowController {
             do {
                 try await Task.sleep(until: deadline, clock: .continuous)
                 let target = min(seconds, max(0, duration - 1.0 / 60_000))
-                let frame = try await generator.image(at: time(target))
+                // Keep generation requests and cancellation on the main actor.
+                let frame: CGImage? = await withCheckedContinuation { continuation in
+                    generator.generateCGImageAsynchronously(for: time(target)) { image, _, _ in
+                        continuation.resume(returning: image)
+                    }
+                }
                 try Task.checkCancellation()
-                hoverImage.image = NSImage(cgImage: frame.image, size: .zero)
+                guard let frame else {
+                    hoverPreview.isHidden = true
+                    return
+                }
+                hoverImage.image = NSImage(cgImage: frame, size: .zero)
                 hoverTime.stringValue = timestamp(seconds)
                 hoverPreview.isHidden = false
             } catch {
