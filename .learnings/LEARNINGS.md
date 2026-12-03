@@ -484,3 +484,189 @@ Review the integrated tree against the original snapshot before making topic com
 - Authority: Git tree comparison and the integrated workflow diff
 - Validation: The integrated source matched the original snapshot. The workflow retained the preview and release jobs, and the architecture guide retained the private preview instructions.
 - Last-Validated: 2026-12-03
+
+## [LRN-20261203-016] best_practice
+
+**Logged**: 2026-12-03
+**Priority**: medium
+**Status**: resolved
+**Area**: Packaged macOS recording checks
+
+### Summary
+
+Use the stop panel's own window bounds when the accessibility snapshot focuses the recording overlay.
+
+### Details
+
+The stop control is a separate AppKit panel. The active recording overlay occupied 1728 × 1117 logical points, and Computer Use returned a 3456 × 2234 screenshot. Scaling the center of the stop panel into screenshot pixels hit the button and saved the intended window's video.
+
+### Suggested Action
+
+Filter Quartz window metadata by the running test app's PID and match the Stop Recording title. Convert the panel center relative to the snapshot window using the observed scale. Decode the resulting video and check the target color and source packet timestamps.
+
+### Metadata
+
+- Source: packaged app acceptance
+- Related Files: [region picker](../src-tauri/native/RegionPicker.swift), [upstream validation](../docs/upstream-validation.md)
+- Pattern-Key: kap2-packaged-stop-panel-retina-verification
+
+### Context Maintenance
+
+- Scope: Coordinate tests of the packaged AppKit stop control on Retina
+- Validation: The button saved two recordings of the dedicated test window. Video and audio decoded, and source packet timestamps increased strictly.
+- Last-Validated: 2026-12-03
+
+## [LRN-20261203-017] best_practice
+
+**Logged**: 2026-12-03
+**Priority**: medium
+**Status**: resolved
+**Area**: Packaged macOS recording checks
+
+### Summary
+
+Use an opaque test fixture for display and area capture, with a watchdog tied to the isolated recorder.
+
+### Details
+
+The fixture used separate windows for the display and menu bar. It checked Window Server ordering before recording and quit the isolated recorder before exposing the desktop if another window covered the fixture. For area recording, the test read the stop panel's Quartz bounds and used the actual screenshot dimensions to map the click on Retina. The automation pointer was visible in eight frames around that click.
+
+### Suggested Action
+
+Decode the saved file at the original frame timestamps. Compare pixels at the selection edges and the stop button's location with the synthetic background. Inspect the click position for an automation pointer before attributing an artifact to the recorder.
+
+### Metadata
+
+- Source: packaged app acceptance
+- Related Files: [upstream validation](../docs/upstream-validation.md), [region picker](../src-tauri/native/RegionPicker.swift)
+- Pattern-Key: kap2-synthetic-display-recording-verification
+
+### Context Maintenance
+
+- Scope: Packaged area and full-display recording on macOS 26.5.2
+- Validation: The 960 × 600 area clip and the 3456 × 2234 full-display clip both decoded in full. Both kept the stop button out of the recorded video.
+- Last-Validated: 2026-12-03
+
+## [LRN-20261203-018] best_practice
+
+**Logged**: 2026-12-03
+**Priority**: medium
+**Status**: resolved
+**Area**: Native FFmpeg export
+
+### Summary
+
+Use an unsupported Mach-O architecture to reproduce a process launch failure on an Apple Silicon test host.
+
+### Details
+
+A PowerPC executable header placed first in a private test PATH caused macOS to return `EBADARCH` (86) even with Rosetta installed. WebM and APNG could then verify fallback through the real export entry. Passing PATH explicitly to Launch Services and reading it back from the running test process verified the environment for the packaged check.
+
+### Suggested Action
+
+Confirm the first candidate's launch error and trace the runnable candidate invoked by the packaged app. Check that a process which starts and writes partial output can still report its encoder error and preserve the existing destination.
+
+### Metadata
+
+- Source: export compatibility regression
+- Related Files: [external tool runner](../src-tauri/native/ExternalTool.swift), [native verification](../scripts/verify-native.py)
+- Pattern-Key: kap2-ffmpeg-incompatible-executable-fallback
+
+### Context Maintenance
+
+- Scope: WebM and APNG export on Apple Silicon macOS 26.5.2
+- Validation: The regression reproduced error 86 before the fix. Build `fc2af491a054` used the second candidate to save two 320 × 180 exports. All 48 frames decoded in each.
+- Last-Validated: 2026-12-03
+
+## [LRN-20261203-019] best_practice
+
+**Logged**: 2026-12-03
+**Priority**: medium
+**Status**: resolved
+**Area**: Editor frame previews
+
+### Summary
+
+Keep the editor's shared image generator on the main actor when requesting hover frames.
+
+### Details
+
+Xcode 27 rejected passing the shared generator to the concurrent `image(at:)` method. The editor now enqueues the callback-based request on the same actor that cancels pending generations. Its continuation returns only the decoded image to the waiting task.
+
+### Suggested Action
+
+Compile against the current SDK and check that a rapid timeline change shows the newest frame. Verify that canceling the preview clears the thumbnail.
+
+### Metadata
+
+- Source: macOS 27 compatibility run
+- Related Files: [editor](../src-tauri/native/Editor.swift), [upstream validation](../docs/upstream-validation.md)
+- Pattern-Key: kap2-editor-isolate-hover-image-generator
+
+### Context Maintenance
+
+- Scope: Xcode 27.1 and packaged App behavior on macOS 26.5.2
+- Validation: The second hosted run passed native compilation and tests. The packaged editor showed two distinct expected frames and hid the thumbnail after a keyboard seek.
+- Last-Validated: 2026-12-03
+
+## [LRN-20261203-020] best_practice
+
+**Logged**: 2026-12-03
+**Priority**: medium
+**Status**: resolved
+**Area**: macOS release packaging
+
+### Summary
+
+Check the Mach-O string table alignment when macOS 27 reports a present Rust proc macro as a missing crate.
+
+### Details
+
+The pinned Rust toolchain produced a release `zerofrom_derive` dylib with an `LC_SYMTAB.stroff` of `0x26fec4`. The same compiler produced an aligned offset of `0x2a8798` after setting `strip = "none"` on release build dependencies. [Rust loader issue](https://github.com/rust-lang/rust/issues/157750)
+
+### Suggested Action
+
+Compare the old and new dylibs and validate a full DMG build on macOS 27 with the pinned compiler.
+
+### Metadata
+
+- Source: hosted macOS 27 release build and local Mach-O inspection
+- Related Files: [Cargo package profile](../src-tauri/Cargo.toml), [upstream validation](../docs/upstream-validation.md)
+- Pattern-Key: kap2-macos27-proc-macro-linkedit-alignment
+
+### Context Maintenance
+
+- Scope: Rust 1.93 release build dependencies on Apple Silicon macOS 27
+- Validation: The local Mach-O comparison confirmed 8-byte alignment after the profile change. The resulting signed App passed the offline MCP checks. The macOS 27.0.1 runner built the DMG with Rust 1.93 and passed the installation check.
+- Last-Validated: 2026-12-04
+
+## [LRN-20261204-021] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Native FFmpeg export
+
+### Summary
+
+Verify each audio stream when exporting recordings that contain separate system and microphone tracks.
+
+### Details
+
+The fragmented recording preserved both audio tracks. FFmpeg's first-track selector exported only one of them in AV1 and WebM. Mapping all audio streams retains both and still handles recordings with no audio.
+
+### Suggested Action
+
+Use a two-tone fixture, count output audio streams, and decode each one. Check that the mute option silences every exported track.
+
+### Metadata
+
+- Source: packaged audio retest and native export regression
+- Related Files: [video export](../src-tauri/native/VideoExport.swift), [native verification](../scripts/verify-native.py)
+- Pattern-Key: kap2-ffmpeg-preserve-audio-streams
+
+### Context Maintenance
+
+- Scope: AV1 and WebM export from multi-track recordings
+- Validation: The old AV1 export retained one track. Both updated formats retained two decodable tracks and muted both when requested.
+- Last-Validated: 2026-12-04
