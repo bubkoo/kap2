@@ -131,3 +131,21 @@ xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
   -o "$test_dir/verify-history"
 "$test_dir/verify-history"
 ```
+
+
+The recording-state and export regressions share a generated audio and video fixture. Run these commands with full Xcode selected.
+
+~~~sh
+test_dir=$(mktemp -d)
+ffmpeg -v error -nostdin -f lavfi -i 'testsrc2=s=960x540:r=30' \
+  -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
+  -t 8 -c:v libx264 -preset ultrafast -c:a aac "$test_dir/fixture.mp4"
+KAP2_TEST_MEDIA="$test_dir/fixture.mp4" xcrun swift test --package-path src-tauri --disable-xctest
+xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 \
+  src-tauri/native/{Localization,VideoExport,VideoPreview,ExternalTool}.swift scripts/verify-export.swift \
+  -o "$test_dir/verify-export"
+"$test_dir/verify-export" "$test_dir"
+python3 scripts/verify-export-output.py "$test_dir/cropped.mp4"
+~~~
+
+After building the preview DMG, run `bash scripts/verify-dmg-install.sh` with Kap2 closed. The script copies the app from the DMG, detaches the image and launches the installed copy. On a dedicated macOS account with no existing Agent Access preference, pass `agent "$test_dir/fixture.mp4"` to also verify default denial, authorization and revocation through the bundled CLI and MCP server.

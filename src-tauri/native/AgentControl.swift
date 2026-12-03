@@ -9,7 +9,8 @@ func kap2StartAgentControl() {
 
 @MainActor
 final class AgentControl {
-    static let shared = AgentControl()
+    static let shared = AgentControl(recordings: { Recorder.shared.recordings },
+                                     accessAllowed: { AgentControl.isEnabled })
     private static let accessKey = "allowLocalAgentAccess"
 
     static var isEnabled: Bool {
@@ -25,6 +26,14 @@ final class AgentControl {
     private var windows: [UUID: ListedWindow] = [:]
     private var server: ControlServer?
     private lazy var exports = AgentExports()
+    private let recordings: @MainActor () -> RecordingService
+    private let accessAllowed: @MainActor () -> Bool
+
+    init(recordings: @escaping @MainActor () -> RecordingService,
+         accessAllowed: @escaping @MainActor () -> Bool) {
+        self.recordings = recordings
+        self.accessAllowed = accessAllowed
+    }
 
     func start() {
         guard server == nil else { return }
@@ -35,13 +44,13 @@ final class AgentControl {
         }
     }
 
-    private func handle(_ request: ControlRequest) async -> ControlResponse {
+    func handle(_ request: ControlRequest) async -> ControlResponse {
         do {
             guard request.version == 1 else {
                 throw ControlFailure("UNSUPPORTED_VERSION", "Use the executable from this version of Kap2.")
             }
             try checkAccess()
-            let recordings = Recorder.shared.recordings
+            let recordings = recordings()
             switch request.command {
             case .targets:
                 return ControlResponse(targets: try await targets())
@@ -71,7 +80,7 @@ final class AgentControl {
     }
 
     private func checkAccess() throws {
-        guard Self.isEnabled else {
+        guard accessAllowed() else {
             throw ControlFailure("AGENT_ACCESS_DISABLED", "Turn on Allow Local Agent Access in the Kap2 menu.")
         }
     }

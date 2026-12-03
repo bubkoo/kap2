@@ -2,10 +2,15 @@ import AVFoundation
 import Foundation
 
 @main
-struct VerifyExportCancel {
+struct VerifyExport {
     static func main() async throws {
         let directory = URL(filePath: CommandLine.arguments[1], directoryHint: .isDirectory)
         let source = directory.appending(path: "fixture.mp4")
+        let cropped = directory.appending(path: "cropped.mp4")
+        try await VideoExport.mp4.write(source: source, destination: cropped,
+            range: CMTimeRange(start: CMTime(value: 2, timescale: 1), duration: CMTime(value: 3, timescale: 1)),
+            crop: CGRect(x: 240, y: 120, width: 480, height: 270))
+
         let destination = directory.appending(path: "existing.webm")
         let previous = Data("Existing export".utf8)
         try previous.write(to: destination)
