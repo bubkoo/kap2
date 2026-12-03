@@ -2,13 +2,21 @@ import Foundation
 
 enum ExternalTool {
     private static let systemPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+    private static let fullFFmpegPaths = ["/opt/homebrew/opt/ffmpeg-full/bin", "/usr/local/opt/ffmpeg-full/bin"]
 
     static func executable(_ name: String) -> URL? {
+        executables(name).first
+    }
+
+    static func executables(_ name: String) -> [URL] {
         let bundled = Bundle.main.resourceURL?.appending(path: "tools/\(name)")
-        if let bundled, FileManager.default.isExecutableFile(atPath: bundled.path) { return bundled }
         let custom = ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":").map(String.init) ?? []
-        return (custom + systemPaths).map { URL(filePath: $0).appending(path: name) }
-            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+        let paths = custom + systemPaths + (name == "ffmpeg" ? fullFFmpegPaths : [])
+        let candidates = [bundled].compactMap { $0 } + paths.map { URL(filePath: $0).appending(path: name) }
+        var seen = Set<URL>()
+        return candidates.filter {
+            FileManager.default.isExecutableFile(atPath: $0.path) && seen.insert($0.resolvingSymlinksInPath()).inserted
+        }
     }
 
     static func environment() -> [String: String] {

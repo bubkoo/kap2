@@ -499,6 +499,10 @@ final class Editor: NSWindowController {
         let previous = estimateTask
         previous?.cancel()
         guard !restoring, selectedFormat == .gif, let source, duration > 0, window?.isVisible == true else { return }
+        guard editPlugin == nil else {
+            gifEstimate.stringValue = L10n.text("export.gifEstimateWithEditPlugin")
+            return
+        }
         let range = CMTimeRange(start: time(timeline.start), end: time(timeline.end))
         let settings = gifSettings
         gifEstimate.stringValue = L10n.text("export.gifEstimating")
@@ -560,7 +564,9 @@ final class Editor: NSWindowController {
 
     @objc private func pluginsChanged() {
         reloadDestinations()
+        let previous = editPlugin
         updateEditPluginButton()
+        if editPlugin != previous { scheduleGIFEstimate() }
         persistEdits()
     }
 
@@ -594,6 +600,7 @@ final class Editor: NSWindowController {
     @objc private func pickEditPlugin(_ item: NSMenuItem) {
         editPlugin = item.representedObject as? String
         updateEditPluginButton()
+        scheduleGIFEstimate()
         persistEdits()
     }
 
@@ -685,13 +692,24 @@ final class Editor: NSWindowController {
         }
     }
 
+    static func completeExport(writing write: () async throws -> Void,
+                               delivering deliver: (() async throws -> L10n.Message?)?) async throws -> L10n.Message? {
+        try await write()
+        // For Save to Disk, a successful write is the final publication.
+        guard let deliver else { return nil }
+        try Task.checkCancellation()
+        let status = try await deliver()
+        try Task.checkCancellation()
+        return status
+    }
+
     private func export(_ request: ExportRequest, to destination: URL, application: URL? = nil) {
         exportToolbar?.closeOptions()
         retryRequest = request
         showHoverFrame(at: nil)
         editorContent?.isHidden = true
         resultView.isHidden = false
-        resultView.begin(format: request.format, size: request.size.size)
+        resultView.begin(format: request.format, size: request.size.size, filename: destination.lastPathComponent)
         (window as? EditorWindow)?.fitExportResult(resultView)
         syncPlayback()
         let historyID = UUID()
@@ -711,9 +729,18 @@ final class Editor: NSWindowController {
                 }
             })
         let progress: KapPluginHost.Progress = { [weak self] message, fraction in
-            self?.resultView.updateProgress(message, fraction)
-            let formatted = fraction.map { " · " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? ""
-            history.progress(historyID, detail: message + formatted)
+            guard let self, activeHistoryExport == historyID, exportTask?.isCancelled == false else { return }
+            let fraction = fraction.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
+            let detail = fraction.map { message + " · " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? message
+            resultView.updateProgress(detail, fraction: fraction)
+            history.progress(historyID, detail: detail)
+        }
+        let exporting = L10n.text("export.result.exporting", ["format": request.format.title])
+        let encodingProgress: VideoExport.ProgressHandler = { update in
+            switch update {
+            case .encoding(let fraction): progress(exporting, min(fraction, 0.99))
+            case .finishing: progress(L10n.text("export.result.saving"), nil)
+            }
         }
         exportTask = Task {
             defer {
@@ -737,12 +764,14 @@ final class Editor: NSWindowController {
                 var source = request.source
                 var range = request.range
                 if let service = KapPlugins.shared.service(request.editPlugin, kind: .edit) {
+                    progress(L10n.text("export.result.preparing"), nil)
                     try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: false,
                                                             attributes: [.posixPermissions: 0o700])
                     let input = workspace.appending(path: "input.mp4")
                     let edited = workspace.appending(path: "edited.mp4")
                     try await VideoExport.mp4.write(source: source, destination: input, range: range,
                                                       muteAudio: request.muteAudio, size: request.size, fps: request.fps)
+                    progress(service.title, nil)
                     try await KapPlugins.shared.edit(service, input: input, output: edited, format: request.format,
                         size: request.size, fps: request.fps, duration: range.duration.seconds,
                         muteAudio: request.muteAudio, loops: request.loops, progress: progress)
@@ -756,55 +785,58 @@ final class Editor: NSWindowController {
                 } else if request.editPlugin != nil {
                     throw KapPluginError(L10n.text("plugins.edit.unavailable"))
                 }
-                try await request.format.write(source: source, destination: destination, range: range,
-                                                gifSettings: GIFSettings(lossy: request.lossyGIF),
-                                                muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
-                try Task.checkCancellation()
-                var status: L10n.Message?
-                switch request.destination {
-                case .disk: break
-                case .clipboard:
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    guard pasteboard.writeObjects([destination as NSURL]) else {
-                        throw KapPluginError(L10n.text("export.copyFailed"))
-                    }
-                    status = .init("export.copiedToClipboard")
-                case .application:
-                    if let application {
+                let deliver = { () async throws -> L10n.Message? in
+                    progress(L10n.text("export.result.delivering"), nil)
+                    switch request.destination {
+                    case .disk: return nil
+                    case .clipboard:
+                        let pasteboard = NSPasteboard.general
+                        pasteboard.clearContents()
+                        guard pasteboard.writeObjects([destination as NSURL]) else {
+                            throw KapPluginError(L10n.text("export.copyFailed"))
+                        }
+                        return .init("export.copiedToClipboard")
+                    case .application:
+                        guard let application else { return nil }
                         let configuration = NSWorkspace.OpenConfiguration()
                         _ = try await NSWorkspace.shared.open([destination], withApplicationAt: application,
                                                                configuration: configuration)
-                        status = .init("export.openedIn", ["name": application.deletingPathExtension().lastPathComponent])
-                    }
-                case .plugin(let id):
-                    guard let service = KapPlugins.shared.service(id, kind: .share) else {
-                        throw KapPluginError(L10n.text("plugins.share.unavailable"))
-                    }
-                    let exportSource = source
-                    let exportRange = range
-                    var alternatives: [VideoExport: Task<URL, Error>] = [:]
-                    defer { alternatives.values.forEach { $0.cancel() } }
-                    try await KapPlugins.shared.share(service, file: destination, format: request.format,
-                        progress: progress) { alternate in
-                        if alternate == request.format { return destination }
-                        if let converted = alternatives[alternate] { return try await converted.value }
-                        let target = folder.appending(path: alternate.rawValue, directoryHint: .isDirectory)
-                        let converted = Task {
-                            try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-                            let alternateFile = target.appending(path: destination.deletingPathExtension().lastPathComponent)
-                                .appendingPathExtension(alternate.fileExtension)
-                            try await alternate.write(source: exportSource, destination: alternateFile, range: exportRange,
-                                gifSettings: GIFSettings(lossy: request.lossyGIF),
-                                muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
-                            return alternateFile
+                        return .init("export.openedIn", ["name": application.deletingPathExtension().lastPathComponent])
+                    case .plugin(let id):
+                        guard let service = KapPlugins.shared.service(id, kind: .share) else {
+                            throw KapPluginError(L10n.text("plugins.share.unavailable"))
                         }
-                        alternatives[alternate] = converted
-                        return try await converted.value
+                        let exportSource = source
+                        let exportRange = range
+                        var alternatives: [VideoExport: Task<URL, Error>] = [:]
+                        defer { alternatives.values.forEach { $0.cancel() } }
+                        try await KapPlugins.shared.share(service, file: destination, format: request.format,
+                            progress: progress) { alternate in
+                            if alternate == request.format { return destination }
+                            if let converted = alternatives[alternate] { return try await converted.value }
+                            let target = folder.appending(path: alternate.rawValue, directoryHint: .isDirectory)
+                            let converted = Task {
+                                try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                                let alternateFile = target.appending(path: destination.deletingPathExtension().lastPathComponent)
+                                    .appendingPathExtension(alternate.fileExtension)
+                                try await alternate.write(source: exportSource, destination: alternateFile, range: exportRange,
+                                    gifSettings: GIFSettings(lossy: request.lossyGIF),
+                                    muteAudio: request.muteAudio, size: request.size, fps: request.fps, loops: request.loops)
+                                return alternateFile
+                            }
+                            alternatives[alternate] = converted
+                            return try await converted.value
+                        }
+                        return .init("export.pluginCompleted", ["name": service.title])
                     }
-                    status = .init("export.pluginCompleted", ["name": service.title])
                 }
-                try Task.checkCancellation()
+                progress(exporting, nil)
+                let status = try await Self.completeExport(writing: {
+                    try await request.format.write(source: source, destination: destination, range: range,
+                                                    gifSettings: GIFSettings(lossy: request.lossyGIF),
+                                                    muteAudio: request.muteAudio, size: request.size,
+                                                    fps: request.fps, loops: request.loops, progress: encodingProgress)
+                }, delivering: request.destination == .disk ? nil : deliver)
                 completed = true
                 history.finish(historyID, status: .completed, localizedDetail: status)
                 if !resultView.isHidden { resultView.show(destination, format: request.format, status: status?.localized) }
@@ -1019,6 +1051,7 @@ private final class EditorWindow: NSWindow {
     var onEscape: (() -> Bool)?
     var onPreviewHover: (() -> Void)?
     private(set) var pointerOverPreview = false
+    private var showingExportResult = false
     private let hoverTitleBar = EditorTitleBar(frame: .zero)
     private var titleBarHeight: NSLayoutConstraint?
     private var editingLayout: (frame: CGRect, minimumSize: CGSize)?
@@ -1029,7 +1062,7 @@ private final class EditorWindow: NSWindow {
         titleVisibility = .hidden
         titlebarSeparatorStyle = .none
         setEditorTitle(title)
-        showWindowControls(false)
+        updateWindowControls()
     }
 
     func setEditorTitle(_ title: String) {
@@ -1048,7 +1081,7 @@ private final class EditorWindow: NSWindow {
             hoverTitleBar.topAnchor.constraint(equalTo: root.topAnchor),
             height
         ])
-        showWindowControls(false)
+        updateWindowControls()
     }
 
     func alignTitleBarWithWindowButtons() {
@@ -1070,11 +1103,12 @@ private final class EditorWindow: NSWindow {
         } == true
         guard hovering != pointerOverPreview else { return }
         pointerOverPreview = hovering
-        showWindowControls(hovering)
+        updateWindowControls()
         onPreviewHover?()
     }
 
-    private func showWindowControls(_ visible: Bool) {
+    private func updateWindowControls() {
+        let visible = showingExportResult || pointerOverPreview
         if visible { alignTitleBarWithWindowButtons() }
         hoverTitleBar.isHidden = !visible
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -1100,17 +1134,17 @@ private final class EditorWindow: NSWindow {
     }
 
     func fitExportResult(_ result: ExportResultView) {
+        showingExportResult = true
+        updateWindowControls()
         guard editingLayout == nil, !styleMask.contains(.fullScreen),
               let screen = screen ?? NSScreen.main else { return }
         let available = screen.visibleFrame.insetBy(dx: 20, dy: 16)
         let horizontalInsets = 2 * Self.resultInset
         let verticalInsets = horizontalInsets + (titleBarHeight?.constant ?? 32)
-        let limit = CGSize(width: min(available.width, Self.defaultSize.width) - horizontalInsets,
-                           height: min(available.height, Self.defaultSize.height) - verticalInsets)
-        guard limit.width > 0, limit.height > 0 else { return }
-        let size = result.preferredSize(in: limit, at: screen.backingScaleFactor)
-        let width = size.width + horizontalInsets
-        let height = size.height + verticalInsets
+        guard available.width > horizontalInsets, available.height > verticalInsets else { return }
+        let insets = CGSize(width: horizontalInsets, height: verticalInsets)
+        let size = result.preferredWindowSize(in: available.size, at: screen.backingScaleFactor, insets: insets)
+        let (width, height) = (size.width, size.height)
         let x = min(max(frame.midX - width / 2, available.minX), available.maxX - width)
         let y = min(max(frame.midY - height / 2, available.minY), available.maxY - height)
         editingLayout = (frame, minSize)
@@ -1120,6 +1154,8 @@ private final class EditorWindow: NSWindow {
     }
 
     func restoreEditingLayout() {
+        showingExportResult = false
+        updateWindowControls()
         guard let layout = editingLayout else { return }
         editingLayout = nil
         minSize = layout.minimumSize
