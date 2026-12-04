@@ -88,26 +88,40 @@ def verify_multitrack_audio_export(work, exporter):
 
 
 def verify_window_flow(work, fixture):
-    app = work / "Kap2 Window Check.app"
-    binary = app / "Contents" / "MacOS" / "verify-window-flow"
-    binary.parent.mkdir(parents=True)
-    profile = work / "window-check-home"
-    profile.mkdir()
-    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
-        "CFBundleExecutable": binary.name,
-        "CFBundleIdentifier": f"com.bubkoo.kap2.qa.{work.name.replace('_', '-')}",
-        "CFBundleName": "Kap2 Window Check",
-        "CFBundlePackageType": "APPL",
-        "CFBundleVersion": "1",
-        "LSEnvironment": {"CFFIXED_USER_HOME": str(profile)},
-        "LSUIElement": True,
-    }))
+    verifier = work / "verify-window-flow"
     native = sorted(file.relative_to(ROOT) for file in (ROOT / "src-tauri/native").rglob("*.swift"))
     run("xcrun", "swiftc", "-swift-version", "6", "-target", "arm64-apple-macosx15.0",
         "-parse-as-library", *native, "src-tauri/control/ControlProtocol.swift",
-        "src-tauri/control/ControlSocket.swift", "scripts/verify-window-flow.swift", "-o", binary)
-    run("codesign", "--sign", "-", app)
-    run(binary, profile, fixture, env=dict(os.environ, CFFIXED_USER_HOME=str(profile)), timeout=35)
+        "src-tauri/control/ControlSocket.swift", "scripts/verify-window-flow.swift", "-o", verifier)
+
+    attempts = 3
+    for attempt in range(1, attempts + 1):
+        directory = work / f"desktop-{attempt}"
+        app = directory / "Kap2 Window Check.app"
+        binary = app / "Contents" / "MacOS" / verifier.name
+        binary.parent.mkdir(parents=True)
+        profile = directory / "home"
+        profile.mkdir()
+        movie = Path(shutil.copy2(fixture, directory))
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleExecutable": binary.name,
+            "CFBundleIdentifier": f"com.bubkoo.kap2.qa.{work.name.replace('_', '-')}.{attempt}",
+            "CFBundleName": "Kap2 Window Check",
+            "CFBundlePackageType": "APPL",
+            "CFBundleVersion": "1",
+            "LSEnvironment": {"CFFIXED_USER_HOME": str(profile)},
+            "LSUIElement": True,
+        }))
+        shutil.copy2(verifier, binary)
+        run("codesign", "--sign", "-", app)
+        try:
+            run(binary, profile, movie, env=dict(os.environ, CFFIXED_USER_HOME=str(profile)), timeout=35)
+            return
+        except subprocess.CalledProcessError as error:
+            # The window check reports EX_TEMPFAIL only for observed foreground loss.
+            if error.returncode != os.EX_TEMPFAIL or attempt == attempts:
+                raise
+            print(f"Desktop focus was interrupted. Re-running the window check ({attempt + 1}/{attempts}).", flush=True)
 
 
 def run_state_tests(fixture):
