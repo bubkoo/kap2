@@ -7,7 +7,7 @@ enum VideoInput {
     static func supports(_ url: URL) -> Bool { url.isFileURL && extensions.contains(url.pathExtension.lowercased()) }
 }
 
-struct EditSettings: Codable, Equatable {
+struct EditSettings: Codable, Equatable, Sendable {
     var start = 0.0
     var end: Double?
     var crop: CGRect?
@@ -22,8 +22,8 @@ struct EditSettings: Codable, Equatable {
     var exportLoops: Bool?
 }
 
-struct RecordingEntry: Codable, Identifiable {
-    struct Fingerprint: Codable, Equatable {
+struct RecordingEntry: Codable, Identifiable, Sendable {
+    struct Fingerprint: Codable, Equatable, Sendable {
         let size: Int
         let modified: Date
 
@@ -65,7 +65,7 @@ final class RecordingLibrary {
     static let shared = RecordingLibrary()
     static let changed = Notification.Name("Kap2RecordingLibraryChanged")
     static let issue = Notification.Name("Kap2RecordingLibraryIssue")
-    static let recordingsDirectory = URL.moviesDirectory.appending(path: "Kap2", directoryHint: .isDirectory)
+    nonisolated static let recordingsDirectory = URL.moviesDirectory.appending(path: "Kap2", directoryHint: .isDirectory)
 
     private struct Document: Codable {
         var version = 1
@@ -74,20 +74,15 @@ final class RecordingLibrary {
 
     private let file: URL
     private var entries: [RecordingEntry] = []
+    private var sourceRevision = 0
+    private var historyAvailable: Bool?
     private var saveTask: Task<Void, Never>?
     private var loadError: Error?
     private(set) var lastError: String?
 
     var recordings: [RecordingEntry] { entries.sorted { $0.addedAt > $1.addedAt } }
 
-    var hasVisibleEntries: Bool {
-        if entries.reversed().contains(where: { historyURL(for: $0) != nil }) { return true }
-        guard let candidates = try? recordingCandidates() else { return false }
-        return candidates.contains { url in
-            let source = url.standardizedFileURL.resolvingSymlinksInPath()
-            return FileManager.default.isReadableFile(atPath: source.path) && isHistoryFile(source)
-        }
-    }
+    var hasVisibleEntries: Bool { historyAvailable ?? !entries.isEmpty }
 
     init(file: URL = URL.applicationSupportDirectory.appending(path: "Kap2/history.json")) {
         self.file = file
@@ -103,19 +98,122 @@ final class RecordingLibrary {
         }
     }
 
-    func scanRecordings() {
+    struct HistoryItem: Sendable {
+        let entry: RecordingEntry
+        let url: URL
+    }
+
+    private struct HistoryFile: Sendable {
+        let url: URL
+        let fingerprint: RecordingEntry.Fingerprint
+        let movedBookmark: Data?
+    }
+
+    private struct HistoryScan: Sendable {
+        var matches: [UUID: HistoryFile] = [:]
+        var newEntries: [RecordingEntry] = []
+        var directoryError: (any Error)?
+    }
+
+    func refreshHistory() async -> [HistoryItem]? {
+        while !Task.isCancelled {
+            let snapshot = entries
+            let revision = sourceRevision
+            let worker = Task.detached(priority: .userInitiated) { Self.scanHistory(snapshot) }
+            let scan = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return nil }
+            // An import, recording, or file move can change the catalog while the scan is running.
+            guard revision == sourceRevision else { continue }
+            return applyHistory(scan)
+        }
+        return nil
+    }
+
+    func refreshHistoryAvailability() async -> Bool {
+        let snapshot = entries
+        let revision = sourceRevision
+        let available = await Task.detached(priority: .userInitiated) {
+            if snapshot.reversed().contains(where: { Self.isHistoryFile(Self.resolvedURL($0)) }) { return true }
+            return ((try? Self.recordingCandidates()) ?? []).contains {
+                FileManager.default.isReadableFile(atPath: $0.path) && Self.isHistoryFile($0.resolvingSymlinksInPath())
+            }
+        }.value
+        if revision == sourceRevision { historyAvailable = available }
+        return hasVisibleEntries
+    }
+
+    private func applyHistory(_ scan: HistoryScan) -> [HistoryItem] {
+        var changed = !scan.newEntries.isEmpty
+        entries.append(contentsOf: scan.newEntries)
+        for index in entries.indices {
+            guard let match = scan.matches[entries[index].id] else { continue }
+            if entries[index].path != match.url.path {
+                entries[index].path = match.url.path
+                entries[index].bookmark = match.movedBookmark
+                changed = true
+            }
+            if entries[index].fingerprint != match.fingerprint {
+                applyFingerprint(match.fingerprint, to: index)
+                changed = true
+            }
+        }
+        if changed {
+            sourceRevision += 1
+            scheduleSave()
+        }
+        if let error = scan.directoryError { report(error) }
+        let result = recordings.compactMap { entry in scan.matches[entry.id].map { HistoryItem(entry: entry, url: $0.url) } }
+        historyAvailable = !result.isEmpty
+        return result
+    }
+
+    private nonisolated static func scanHistory(_ snapshot: [RecordingEntry]) -> HistoryScan {
+        var scan = HistoryScan()
+        var knownPaths = Set<URL>()
+        var knownFiles = Set<FileIdentity>()
+        for entry in snapshot {
+            if Task.isCancelled { return scan }
+            let url = resolvedURL(entry).standardizedFileURL.resolvingSymlinksInPath()
+            knownPaths.insert(url)
+            if let identity = fileIdentity(url) { knownFiles.insert(identity) }
+            guard isHistoryFile(url) else { continue }
+            let fingerprint = (try? RecordingEntry.Fingerprint(url)) ?? entry.fingerprint
+            let bookmark = entry.path == url.path ? nil : try? url.bookmarkData(options: .minimalBookmark)
+            scan.matches[entry.id] = HistoryFile(url: url, fingerprint: fingerprint, movedBookmark: bookmark)
+        }
         do {
-            for url in try recordingCandidates() {
-                _ = try? register(url, discovered: true)
+            for candidate in try recordingCandidates() {
+                if Task.isCancelled { return scan }
+                let url = candidate.standardizedFileURL.resolvingSymlinksInPath()
+                guard knownPaths.insert(url).inserted, isHistoryFile(url) else { continue }
+                if let identity = fileIdentity(url), !knownFiles.insert(identity).inserted { continue }
+                guard let fingerprint = try? RecordingEntry.Fingerprint(url) else { continue }
+                let date = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .now
+                let bookmark = try? url.bookmarkData(options: .minimalBookmark)
+                let entry = RecordingEntry(id: UUID(), path: url.path, bookmark: bookmark,
+                                           addedAt: date, recordedAt: date, fingerprint: fingerprint)
+                scan.newEntries.append(entry)
+                scan.matches[entry.id] = HistoryFile(url: url, fingerprint: fingerprint, movedBookmark: nil)
             }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // The directory is created by the first recording.
-        } catch {
-            report(error)
-        }
+        } catch { scan.directoryError = error }
+        return scan
     }
 
-    private func recordingCandidates() throws -> [URL] {
+    private struct FileIdentity: Hashable {
+        let file: NSObject
+        let volume: NSObject
+    }
+
+    private nonisolated static func fileIdentity(_ url: URL) -> FileIdentity? {
+        guard let values = try? url.resourceValues(forKeys: [.fileResourceIdentifierKey, .volumeIdentifierKey]),
+              let file = values.fileResourceIdentifier as? NSObject, let volume = values.volumeIdentifier as? NSObject
+        else { return nil }
+        return FileIdentity(file: file, volume: volume)
+    }
+
+    private nonisolated static func recordingCandidates() throws -> [URL] {
         try FileManager.default.contentsOfDirectory(at: Self.recordingsDirectory,
             includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles])
             .filter { $0.pathExtension.lowercased() == "mp4" }
@@ -126,28 +224,20 @@ final class RecordingLibrary {
         guard VideoInput.supports(url) else { throw LibraryError.unsupported }
         let source = url.standardizedFileURL.resolvingSymlinksInPath()
         let fingerprint = try RecordingEntry.Fingerprint(source)
-        let identityKeys: Set<URLResourceKey> = [.fileResourceIdentifierKey, .volumeIdentifierKey]
-        let sourceValues = try source.resourceValues(forKeys: identityKeys)
-        let sourceIdentity = sourceValues.fileResourceIdentifier as? NSObject
-        let sourceVolume = sourceValues.volumeIdentifier as? NSObject
+        let sourceIdentity = Self.fileIdentity(source)
         if let index = entries.indices.first(where: { index in
-            let stored = resolvedURL(entries[index])
+            let stored = Self.resolvedURL(entries[index])
             if stored.standardizedFileURL.resolvingSymlinksInPath() == source { return true }
-            let storedValues = try? stored.resourceValues(forKeys: identityKeys)
-            let identity = storedValues?.fileResourceIdentifier as? NSObject
-            let volume = storedValues?.volumeIdentifier as? NSObject
-            return sourceIdentity != nil && sourceVolume != nil && sourceIdentity == identity && sourceVolume == volume
+            return sourceIdentity.map { $0 == Self.fileIdentity(stored) } ?? false
         }) {
+            let sourceChanged = entries[index].path != source.path || entries[index].fingerprint != fingerprint
             if entries[index].fingerprint != fingerprint {
-                entries[index].fingerprint = fingerprint
-                entries[index].edits = nil
-                entries[index].duration = nil
-                entries[index].videoSize = nil
-                entries[index].frameRate = nil
+                applyFingerprint(fingerprint, to: index)
             }
             if let frameRate { entries[index].frameRate = frameRate }
             entries[index].path = source.path
             entries[index].bookmark = try? source.bookmarkData(options: .minimalBookmark)
+            if sourceChanged { sourceDidChange() }
             scheduleSave()
             return entries[index]
         }
@@ -156,29 +246,54 @@ final class RecordingLibrary {
             bookmark: try? source.bookmarkData(options: .minimalBookmark),
             addedAt: discovered ? date : .now, recordedAt: date, fingerprint: fingerprint, frameRate: frameRate)
         entries.append(entry)
+        sourceDidChange()
         scheduleSave()
-        NotificationCenter.default.post(name: Self.changed, object: self)
         return entry
+    }
+
+    private func applyFingerprint(_ fingerprint: RecordingEntry.Fingerprint, to index: Int) {
+        entries[index].fingerprint = fingerprint
+        entries[index].edits = nil
+        entries[index].duration = nil
+        entries[index].videoSize = nil
+        entries[index].frameRate = nil
+    }
+
+    private func sourceDidChange() {
+        sourceRevision += 1
+        historyAvailable = nil
+        NotificationCenter.default.post(name: Self.changed, object: self)
     }
 
     func sourceURL(_ id: UUID) throws -> URL {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { throw LibraryError.unreadable }
-        let url = resolvedURL(entries[index])
+        let url = Self.resolvedURL(entries[index])
         _ = try RecordingEntry.Fingerprint(url)
         if entries[index].path != url.path {
             entries[index].path = url.path
             entries[index].bookmark = try? url.bookmarkData(options: .minimalBookmark)
+            sourceDidChange()
             scheduleSave()
         }
         return url
     }
 
-    func historyURL(for entry: RecordingEntry) -> URL? {
-        let url = resolvedURL(entry)
-        return isHistoryFile(url) ? url : nil
+    func checkedHistorySource(_ id: UUID) async throws -> URL {
+        while !Task.isCancelled {
+            guard let entry = entries.first(where: { $0.id == id }) else { throw LibraryError.unreadable }
+            let revision = sourceRevision
+            let url = try await Task.detached(priority: .userInitiated) {
+                let url = Self.resolvedURL(entry)
+                guard Self.isHistoryFile(url) else { throw LibraryError.unreadable }
+                _ = try RecordingEntry.Fingerprint(url)
+                return url
+            }.value
+            if revision == sourceRevision { return url }
+        }
+        throw CancellationError()
     }
 
-    private func isHistoryFile(_ url: URL) -> Bool {
+    private nonisolated static func isHistoryFile(_ url: URL) -> Bool {
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
         // A bookmark follows a file into the Trash as well as to ordinary folders.
         var relationship: FileManager.URLRelationship = .other
@@ -196,8 +311,10 @@ final class RecordingLibrary {
         scheduleSave()
     }
 
-    func updateMetadata(_ id: UUID, duration: Double, size: CGSize, frameRate: Int) {
+    func updateMetadata(_ id: UUID, duration: Double, size: CGSize, frameRate: Int,
+                        matching fingerprint: RecordingEntry.Fingerprint? = nil) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        if let fingerprint, entries[index].fingerprint != fingerprint { return }
         guard entries[index].duration != duration || entries[index].videoSize != size
             || entries[index].frameRate != frameRate else { return }
         entries[index].duration = duration
@@ -216,7 +333,7 @@ final class RecordingLibrary {
         lastError = nil
     }
 
-    private func resolvedURL(_ entry: RecordingEntry) -> URL {
+    private nonisolated static func resolvedURL(_ entry: RecordingEntry) -> URL {
         var stale = false
         if let bookmark = entry.bookmark,
            let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],

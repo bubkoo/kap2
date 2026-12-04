@@ -40,19 +40,47 @@ class FileDropView: NSView {
 }
 
 @MainActor
-private final class HistoryList: NSStackView {
-    override var isFlipped: Bool { true }
-}
-
-@MainActor
 final class LibraryWindow: NSWindowController {
     private let library: RecordingLibrary
     private let onOpen: (URL) -> Void
-    private let list = HistoryList(frame: CGRect(x: 0, y: 0, width: 640, height: 1))
-    private let scroll = NSScrollView()
+    private let list = HistoryTable(rowHeight: 108, spacing: 10, topInset: 8)
     private let status = NSTextField(wrappingLabelWithString: "")
-    private var loadTask: Task<Void, Never>?
-    private var thumbnails: [UUID: (RecordingEntry.Fingerprint, NSImage)] = [:]
+    private var items: [UUID: RecordingLibrary.HistoryItem] = [:]
+    private var refreshTask: Task<Void, Never>?
+    private var openTask: Task<Void, Never>?
+    private var actionIssue: String?
+    private let thumbnails = NSCache<NSUUID, Preview>()
+    private var pending: [UUID: PreviewRequest] = [:]
+
+    private struct PreviewSource: Equatable {
+        let url: URL
+        let fingerprint: RecordingEntry.Fingerprint
+    }
+
+    private struct PreviewRequest {
+        let id: UUID
+        let source: PreviewSource
+        let task: Task<Void, Never>
+    }
+
+    private struct PreviewMedia: Sendable {
+        let duration: Double
+        let frameRate: Int
+        let size: CGSize?
+        let frame: CGImage?
+    }
+
+    private final class Preview {
+        let source: PreviewSource
+        let media: PreviewMedia?
+        let image: NSImage?
+
+        init(source: PreviewSource, media: PreviewMedia?) {
+            self.source = source
+            self.media = media
+            image = media?.frame.map { NSImage(cgImage: $0, size: .zero) }
+        }
+    }
 
     init(library: RecordingLibrary = .shared, onOpen: @escaping (URL) -> Void) {
         self.library = library
@@ -62,25 +90,23 @@ final class LibraryWindow: NSWindowController {
 
         let hint = NSTextField(labelWithString: L10n.text("history.recording.drop"))
         hint.textColor = .secondaryLabelColor
-        let importButton = NSButton(title: L10n.text("menu.openVideo"), target: self, action: #selector(chooseFiles))
+        let importButton = Kap2ActionButton(title: L10n.text("menu.openVideo"), target: self, action: #selector(chooseFiles))
         let header = NSStackView(views: [hint, NSView(), importButton])
         header.spacing = 12
         let windowInset: CGFloat = 16
-        let scrollInset: CGFloat = 4
-        let listInset = windowInset - scrollInset
-        let horizontalInsets = 2 * listInset
-        list.orientation = .vertical
-        list.alignment = .leading
-        list.spacing = 10
-        list.edgeInsets = NSEdgeInsets(top: 8, left: listInset, bottom: 0, right: listInset)
-        list.autoresizingMask = [.width]
-        scroll.documentView = list
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
+        thumbnails.countLimit = 64
+        list.bindRow = { [weak self] id, reused in self?.bindRow(id, reused: reused) }
+        list.onVisibleRows = { [weak self] ids in self?.loadPreviews(ids) }
+        list.onShortcut = { [weak self] id, event in
+            guard let self, DesktopShortcut.accept.matches(event) else { return false }
+            openRecording(id)
+            return true
+        }
+        window.historyTable = list
         status.textColor = .secondaryLabelColor
         status.maximumNumberOfLines = 2
-        showIssue(nil)
-        let content = NSStackView(views: [header, scroll, status])
+        updateStatus()
+        let content = NSStackView(views: [header, list, status])
         content.orientation = .vertical
         content.alignment = .centerX
         content.spacing = 10
@@ -90,20 +116,20 @@ final class LibraryWindow: NSWindowController {
         root.addSubview(content)
         window.contentView = root
         NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: scrollInset),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -scrollInset),
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: windowInset),
+            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -windowInset),
             content.topAnchor.constraint(equalTo: root.topAnchor, constant: windowInset),
             content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -windowInset),
-            header.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -horizontalInsets),
-            scroll.widthAnchor.constraint(equalTo: content.widthAnchor),
-            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
-            status.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -horizontalInsets)
+            header.widthAnchor.constraint(equalTo: content.widthAnchor),
+            list.widthAnchor.constraint(equalTo: content.widthAnchor),
+            list.heightAnchor.constraint(greaterThanOrEqualToConstant: 200),
+            status.widthAnchor.constraint(equalTo: content.widthAnchor)
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(libraryChanged),
             name: RecordingLibrary.changed, object: library)
-        NotificationCenter.default.addObserver(self, selector: #selector(libraryIssue),
+        NotificationCenter.default.addObserver(self, selector: #selector(updateStatus),
             name: RecordingLibrary.issue, object: library)
-        NotificationCenter.default.addObserver(self, selector: #selector(refreshFiles),
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh),
             name: NSWindow.didBecomeKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowClosing),
             name: NSWindow.willCloseNotification, object: window)
@@ -112,28 +138,33 @@ final class LibraryWindow: NSWindowController {
     required init?(coder: NSCoder) { nil }
 
     func present() {
-        library.scanRecordings()
+        if window?.isVisible == false {
+            actionIssue = nil
+            updateStatus()
+            list.showLoading()
+        }
         showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        reload()
+        refresh()
     }
 
     func importFiles(_ urls: [URL]) {
-        var first: URL?
+        var opened: [URL] = []
+        var ids = Set<UUID>()
         var failures: [String] = []
         for url in urls {
             do {
                 let entry = try library.register(url)
-                if first == nil { first = try library.sourceURL(entry.id) }
+                if ids.insert(entry.id).inserted { opened.append(try library.sourceURL(entry.id)) }
             } catch {
                 failures.append("\(url.lastPathComponent) · \(L10n.describe(error))")
             }
         }
-        reload()
-        if let first { onOpen(first) }
-        else { present() }
-        showIssue(failures.joined(separator: "\n"))
+        if opened.isEmpty { present() }
+        else { opened.forEach(onOpen) }
+        actionIssue = failures.isEmpty ? nil : failures.joined(separator: "\n")
+        updateStatus()
     }
 
     @objc func chooseFiles() {
@@ -153,136 +184,174 @@ final class LibraryWindow: NSWindowController {
 
     @objc private func openEntry(_ sender: NSButton) {
         guard let value = sender.identifier?.rawValue, let id = UUID(uuidString: value) else { return }
-        do { onOpen(try library.sourceURL(id)) }
-        catch {
-            refreshFiles()
-            showIssue(L10n.describe(error))
-        }
+        openRecording(id)
     }
 
-    @objc private func libraryChanged() {
-        if window?.isVisible == true { reload() }
-    }
-
-    @objc private func libraryIssue() { showIssue(library.lastError) }
-
-    @objc private func refreshFiles() { reload(preservingScrollPosition: true) }
-
-    private func showIssue(_ message: String?) {
-        status.stringValue = message ?? ""
-        status.isHidden = status.stringValue.isEmpty
-    }
-
-    @objc private func windowClosing() {
-        loadTask?.cancel()
-        do { try library.flush() } catch { library.report(error) }
-    }
-
-    private func reload(preservingScrollPosition: Bool = false) {
-        let origin = preservingScrollPosition ? scroll.contentView.bounds.origin : .zero
-        loadTask?.cancel()
-        for view in list.arrangedSubviews {
-            list.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        showIssue(library.lastError)
-        var rows: [(RecordingEntry, URL, NSImageView, NSTextField)] = []
-        for entry in library.recordings {
-            guard let url = library.historyURL(for: entry) else { continue }
-            let image = NSImageView()
-            image.imageScaling = .scaleProportionallyUpOrDown
-            image.wantsLayer = true
-            image.layer?.cornerRadius = 10
-            image.layer?.masksToBounds = true
-            image.layer?.backgroundColor = NSColor.black.cgColor
-            if let cached = thumbnails[entry.id], cached.0 == entry.fingerprint { image.image = cached.1 }
-            let name = NSTextField(labelWithString: url.lastPathComponent)
-            name.lineBreakMode = .byTruncatingMiddle
-            name.font = .systemFont(ofSize: 13, weight: .medium)
-            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let detail = NSTextField(labelWithString: details(entry))
-            detail.textColor = .secondaryLabelColor
-            detail.font = .systemFont(ofSize: 11)
-            detail.lineBreakMode = .byTruncatingTail
-            detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let labels = NSStackView(views: [name, detail])
-            labels.orientation = .vertical
-            labels.alignment = .leading
-            labels.spacing = 8
-            labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let open = NSButton(title: L10n.text("common.edit"), target: self, action: #selector(openEntry(_:)))
-            open.identifier = NSUserInterfaceItemIdentifier(entry.id.uuidString)
-            open.setAccessibilityLabel(L10n.text("history.recording.editNamed", ["filename": name.stringValue]))
-            open.setContentCompressionResistancePriority(.required, for: .horizontal)
-            let row = Kap2SurfaceStack(frame: .zero)
-            row.orientation = .horizontal
-            row.spacing = 14
-            row.alignment = .centerY
-            row.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-            row.setViews([image, labels], in: .leading)
-            row.setViews([open], in: .trailing)
-            row.style(cornerRadius: 18)
-            list.addArrangedSubview(row)
-            NSLayoutConstraint.activate([
-                row.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -(list.edgeInsets.left + list.edgeInsets.right)),
-                row.heightAnchor.constraint(equalToConstant: 108),
-                image.widthAnchor.constraint(equalToConstant: 140),
-                image.heightAnchor.constraint(equalToConstant: 80)
-            ])
-            rows.append((entry, url, image, detail))
-        }
-        if rows.isEmpty {
-            let empty = NSTextField(labelWithString: L10n.text("history.recording.empty"))
-            empty.textColor = .secondaryLabelColor
-            list.addArrangedSubview(empty)
-        }
-        list.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(1, list.fittingSize.height)))
-        let proposed = CGRect(origin: origin, size: scroll.contentView.bounds.size)
-        scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(proposed).origin)
-        scroll.reflectScrolledClipView(scroll.contentView)
-        loadTask = Task { [weak self] in
-            guard let self else { return }
-            for (entry, url, image, detail) in rows {
-                guard !Task.isCancelled else { return }
-                do {
-                    let asset = AVURLAsset(url: url)
-                    let duration = try await asset.load(.duration).seconds
-                    guard duration.isFinite, duration > 0,
-                          let track = try await asset.loadTracks(withMediaType: .video).first else {
-                        throw LibraryError.unreadable
-                    }
-                    let geometry = try await VideoGeometry.load(track)
-                    let nominalFPS = Double((try? await track.load(.nominalFrameRate)) ?? 0)
-                    let frameRate = VideoTimecode.nominalRate(nominalFPS)
-                    try Task.checkCancellation()
-                    library.updateMetadata(entry.id, duration: duration, size: geometry.size, frameRate: frameRate)
-                    var updated = entry
-                    updated.duration = duration
-                    updated.videoSize = geometry.size
-                    updated.frameRate = frameRate
-                    detail.stringValue = details(updated)
-                    if image.image == nil {
-                        let generator = AVAssetImageGenerator(asset: asset)
-                        generator.appliesPreferredTrackTransform = true
-                        generator.maximumSize = CGSize(width: 280, height: 160)
-                        let frame = try await generator.image(at: CMTime(seconds: min(1, duration / 2), preferredTimescale: 600))
-                        try Task.checkCancellation()
-                        let thumbnail = NSImage(cgImage: frame.image, size: .zero)
-                        image.image = thumbnail
-                        thumbnails[entry.id] = (entry.fingerprint, thumbnail)
-                    }
-                } catch {
-                    if !Task.isCancelled { detail.stringValue = L10n.text("history.recording.unavailable") }
-                }
+    private func openRecording(_ id: UUID) {
+        guard openTask == nil else { return }
+        openTask = Task { [weak self, library] in
+            do {
+                let url = try await library.checkedHistorySource(id)
+                guard !Task.isCancelled, let self else { return }
+                openTask = nil
+                onOpen(url)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                openTask = nil
+                actionIssue = L10n.describe(error)
+                updateStatus()
+                refresh()
             }
         }
     }
 
-    private func details(_ entry: RecordingEntry) -> String {
-        let date = historyTimestamp(entry.recordedAt)
-        guard let duration = entry.duration, duration.isFinite, let frameRate = entry.frameRate else {
-            return L10n.text("history.recording.loading", ["date": date])
+    @objc private func libraryChanged() { refresh() }
+
+    @objc private func updateStatus() {
+        status.stringValue = actionIssue ?? library.lastError ?? ""
+        status.isHidden = status.stringValue.isEmpty
+    }
+
+    @objc private func windowClosing() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        openTask?.cancel()
+        openTask = nil
+        loadPreviews([])
+        do { try library.flush() } catch { library.report(error) }
+    }
+
+    @objc private func refresh() {
+        guard window?.isVisible == true, refreshTask == nil else { return }
+        refreshTask = Task { [weak self, library] in
+            guard let rows = await library.refreshHistory(), !Task.isCancelled, let self else { return }
+            refreshTask = nil
+            var seen = Set<UUID>()
+            let uniqueRows = rows.filter { seen.insert($0.entry.id).inserted }
+            items = Dictionary(uniqueKeysWithValues: uniqueRows.map { ($0.entry.id, $0) })
+            list.update(uniqueRows.map { $0.entry.id }, emptyMessage: L10n.text("history.recording.empty"))
+            updateStatus()
         }
-        return "\(VideoTimecode.format(duration, frameRate: frameRate))  ·  \(date)"
+    }
+
+    private func bindRow(_ id: UUID, reused: HistoryRow?) -> HistoryRow? {
+        guard let item = items[id] else { return nil }
+        let entry = item.entry
+        let row = reused as? RecordingHistoryRow ?? RecordingHistoryRow(id, target: self, action: #selector(openEntry(_:)))
+        let name = item.url.lastPathComponent
+        let preview = thumbnails.object(forKey: id as NSUUID).flatMap { cached in
+            cached.source == PreviewSource(url: item.url, fingerprint: entry.fingerprint) ? cached : nil
+        }
+        let date = historyTimestamp(entry.recordedAt)
+        let detail: String
+        if let duration = preview?.media?.duration ?? entry.duration, duration.isFinite,
+           let rate = preview?.media?.frameRate ?? entry.frameRate {
+            detail = "\(VideoTimecode.format(duration, frameRate: rate))  ·  \(date)"
+        } else if preview != nil {
+            detail = L10n.text("history.recording.unavailable")
+        } else {
+            detail = L10n.text("history.recording.loading", ["date": date])
+        }
+        row.configure(id: id, title: name, detail: detail, image: preview?.image)
+        return row
+    }
+
+    private func loadPreviews(_ ids: [UUID]) {
+        let ids = window?.isVisible == true ? ids : []
+        let sources = Dictionary(uniqueKeysWithValues: ids.compactMap { id in
+            items[id].map { (id, PreviewSource(url: $0.url, fingerprint: $0.entry.fingerprint)) }
+        })
+        for (id, request) in pending where sources[id] != request.source {
+            request.task.cancel()
+            pending[id] = nil
+        }
+        for id in ids {
+            guard let source = sources[id], pending[id] == nil,
+                  thumbnails.object(forKey: id as NSUUID)?.source != source else { continue }
+            let token = UUID()
+            let task = Task { [weak self] in
+                let media = await Self.loadPreview(source.url)
+                guard !Task.isCancelled, let self, pending[id]?.id == token else { return }
+                pending[id] = nil
+                thumbnails.setObject(Preview(source: source, media: media), forKey: id as NSUUID)
+                if let media, let size = media.size {
+                    library.updateMetadata(id, duration: media.duration, size: size, frameRate: media.frameRate,
+                                           matching: source.fingerprint)
+                }
+                list.refresh(id)
+            }
+            pending[id] = PreviewRequest(id: token, source: source, task: task)
+        }
+    }
+
+    private nonisolated static func loadPreview(_ url: URL) async -> PreviewMedia? {
+        let asset = AVURLAsset(url: url)
+        guard let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0,
+              let track = try? await asset.loadTracks(withMediaType: .video).first, !Task.isCancelled else { return nil }
+        let size = try? await VideoGeometry.load(track).size
+        let rate = VideoTimecode.nominalRate(Double((try? await track.load(.nominalFrameRate)) ?? 0))
+        guard !Task.isCancelled else { return nil }
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 280, height: 160)
+        let frame = try? await generator.image(at: CMTime(seconds: min(1, duration / 2), preferredTimescale: 600)).image
+        return PreviewMedia(duration: duration, frameRate: rate, size: size, frame: frame)
+    }
+}
+
+@MainActor
+private final class RecordingHistoryRow: HistoryRow {
+    private let thumbnail = NSImageView()
+    private let title = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+    private let edit = Kap2ActionButton()
+
+    init(_ id: UUID, target: AnyObject, action: Selector) {
+        super.init(id)
+        thumbnail.imageScaling = .scaleProportionallyUpOrDown
+        thumbnail.wantsLayer = true
+        thumbnail.layer?.cornerRadius = 10
+        thumbnail.layer?.masksToBounds = true
+        thumbnail.layer?.backgroundColor = NSColor.black.cgColor
+        title.lineBreakMode = .byTruncatingMiddle
+        title.font = .systemFont(ofSize: 13, weight: .medium)
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.textColor = .secondaryLabelColor
+        detail.font = .systemFont(ofSize: 11)
+        detail.lineBreakMode = .byTruncatingTail
+        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let labels = NSStackView(views: [title, detail])
+        labels.orientation = .vertical
+        labels.alignment = .leading
+        labels.spacing = 8
+        labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        edit.title = L10n.text("common.edit")
+        edit.target = target
+        edit.action = action
+        edit.toolTip = DesktopShortcut.accept.tooltip(edit.title)
+        edit.setContentCompressionResistancePriority(.required, for: .horizontal)
+        orientation = .horizontal
+        spacing = 14
+        alignment = .centerY
+        edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        setViews([thumbnail, labels], in: .leading)
+        setViews([edit], in: .trailing)
+        style(cornerRadius: 18)
+        NSLayoutConstraint.activate([
+            thumbnail.widthAnchor.constraint(equalToConstant: 140),
+            thumbnail.heightAnchor.constraint(equalToConstant: 80)
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(id: UUID, title: String, detail: String, image: NSImage?) {
+        entryID = id
+        self.title.stringValue = title
+        self.detail.stringValue = detail
+        thumbnail.image = image
+        edit.identifier = NSUserInterfaceItemIdentifier(id.uuidString)
+        edit.setAccessibilityLabel(L10n.text("history.recording.editNamed", ["filename": title]))
+        setAccessibilityLabel(title)
     }
 }
