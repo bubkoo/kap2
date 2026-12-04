@@ -41,7 +41,7 @@ final class RecordingCountdown: NSPanel {
         contentView = badge
     }
 
-    func wait() async -> Bool {
+    func wait(onLastSecond: ((TimeInterval) -> Void)? = nil) async -> Bool {
         guard !Task.isCancelled else { return false }
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(self, selector: #selector(cancel),
@@ -53,10 +53,15 @@ final class RecordingCountdown: NSPanel {
         showNumber(3)
         makeKeyAndOrderFront(nil)
         let started = ContinuousClock.now
+        let deadline = started.advanced(by: .seconds(3))
         do {
             for elapsed in 1...3 {
                 try await Task.sleep(until: started.advanced(by: .seconds(elapsed)))
                 if elapsed < 3 { showNumber(3 - elapsed) }
+                if elapsed == 2, let onLastSecond {
+                    let timeLeft = ContinuousClock.now.duration(to: deadline).components
+                    onLastSecond(max(0, Double(timeLeft.seconds) + Double(timeLeft.attoseconds) / 1e18))
+                }
             }
             return !Task.isCancelled
         } catch {

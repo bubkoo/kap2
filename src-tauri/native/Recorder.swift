@@ -231,7 +231,7 @@ final class Recorder {
             guard let audio = await Self.audioForScreenCapture(preferredAudio,
                 authorizeMicrophone: { await Self.authorize(.audio) },
                 continueWithoutMicrophone: { self.showPermissionHelp(.microphone) }) else { return }
-            guard await waitForCountdown(region: region) else { return }
+            guard await waitForCountdown(region: region, overlay: pendingOverlay) else { return }
             start(.screen(target, audio), overlay: pendingOverlay)
             pendingOverlay = nil
         }
@@ -260,14 +260,17 @@ final class Recorder {
         publishState()
     }
 
-    private func waitForCountdown(region: CaptureRegion? = nil) async -> Bool {
+    private func waitForCountdown(region: CaptureRegion? = nil, overlay: RecordingSelectionOverlay? = nil) async -> Bool {
         guard !Task.isCancelled, !recovery.isSaving else { return false }
-        guard AppOptions.shared.recordingCountdown else { return true }
+        guard AppOptions.shared.recordingCountdown else {
+            overlay?.lightenMask(over: 0)
+            return true
+        }
         let panel = RecordingCountdown(region: region) { [weak self] in self?.cancelPreparation() }
         countdown = panel
         defer { countdown = nil }
         publishState()
-        let completed = await panel.wait()
+        let completed = await panel.wait { duration in overlay?.lightenMask(over: duration) }
         return completed && !Task.isCancelled && !recovery.isSaving
     }
 
