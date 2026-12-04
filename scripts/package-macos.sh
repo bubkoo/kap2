@@ -2,8 +2,10 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source scripts/local-signing.sh
 mode=${1:-preview}
 bundles=app,dmg
+local_fingerprint=
 case "$mode" in
   preview)
     unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
@@ -12,7 +14,10 @@ case "$mode" in
   local)
     unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
     unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
-    export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+    local_fingerprint=$(kap2_local_signing_fingerprint)
+    if [[ -z "$local_fingerprint" ]]; then
+      export APPLE_SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:--}"
+    fi
     bundles=app
     ;;
   release)
@@ -30,7 +35,11 @@ esac
 
 [[ "$(uname -m)" == arm64 ]]
 export CARGO_TARGET_DIR="$PWD/src-tauri/target"
-npm run tauri build -- --bundles "$bundles" --ci -- --locked
+if [[ -n "$local_fingerprint" ]]; then
+  npm run tauri build -- --bundles "$bundles" --ci --no-sign -- --locked
+else
+  npm run tauri build -- --bundles "$bundles" --ci -- --locked
+fi
 
 config=src-tauri/tauri.conf.json
 product=$(/usr/bin/plutil -extract productName raw -o - "$config")
@@ -55,6 +64,9 @@ verify_app() {
   done < <(/usr/bin/find "$bundle/Contents" -type f -print0)
 }
 
+if [[ -n "$local_fingerprint" ]]; then
+  kap2_sign_local_app "$app" "$local_fingerprint"
+fi
 verify_app "$app"
 if [[ "$mode" == local ]]; then
   printf 'Verified local app %s\n' "$app"

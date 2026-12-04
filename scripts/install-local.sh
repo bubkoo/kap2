@@ -24,6 +24,7 @@ esac
 
 [[ "$(uname -m)" == arm64 ]] || fail "This installer requires an Apple Silicon Mac."
 cd "$(dirname "$0")/.."
+source scripts/local-signing.sh
 config=src-tauri/tauri.conf.json
 product=$(/usr/bin/plutil -extract productName raw -o - "$config")
 bundle_id=$(/usr/bin/plutil -extract identifier raw -o - "$config")
@@ -65,6 +66,11 @@ requirement() {
   fail "No bundled app found. Run the installer without --reuse to build it."
 [[ "$(bundle_identifier "$built")" == "$bundle_id" ]] || fail "The bundled app has an unexpected identifier."
 /usr/bin/codesign --verify --deep --strict "$built"
+local_fingerprint=$(kap2_local_signing_fingerprint)
+if [[ -n "$local_fingerprint" ]]; then
+  kap2_verify_local_signature "$built" "$local_fingerprint" ||
+    fail "Run the installer without --reuse to build with the configured local signing certificate."
+fi
 old_requirement=
 if [[ -e "$installed" || -L "$installed" ]]; then
   [[ -d "$installed" && ! -L "$installed" && "$(bundle_identifier "$installed")" == "$bundle_id" ]] ||
