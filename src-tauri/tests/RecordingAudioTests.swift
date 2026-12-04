@@ -4,18 +4,18 @@ import Testing
 
 @MainActor
 struct RecordingAudioTests {
-    @Test func permissionFallbackAppliesToOneRecording() async {
-        let defaults = UserDefaults.standard
-        let previous = defaults.object(forKey: "recordingAudioSources")
-        defer { defaults.set(previous, forKey: "recordingAudioSources") }
+    @Test func permissionFallbackAppliesToOneRecording() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = SettingsStore(file: directory.appending(path: "settings.json"))
         let input: AudioSources = [.system, .microphone]
-        kap2SetAudioPreferences(input.rawValue)
-        let withoutMicrophone = await Recorder.audioForScreenCapture(AudioSources(rawValue: kap2AudioPreferences()),
+        try store.update { $0.audioSources = input.rawValue }
+        let withoutMicrophone = await Recorder.audioForScreenCapture(AudioSources(rawValue: store.current.audioSources),
             authorizeMicrophone: { false }, continueWithoutMicrophone: { true })
         #expect(withoutMicrophone == [.system])
-        #expect(kap2AudioPreferences() == input.rawValue)
+        #expect(store.current.audioSources == input.rawValue)
 
-        let afterAuthorization = await Recorder.audioForScreenCapture(AudioSources(rawValue: kap2AudioPreferences()),
+        let afterAuthorization = await Recorder.audioForScreenCapture(AudioSources(rawValue: store.current.audioSources),
             authorizeMicrophone: { true }, continueWithoutMicrophone: {
                 Issue.record("The microphone is available for this recording.")
                 return false

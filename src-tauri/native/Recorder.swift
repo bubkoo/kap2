@@ -9,20 +9,29 @@ func kap2SetQuitCallback(_ callback: @escaping @convention(c) () -> Void) {
     Recorder.shared.requestExit = callback
 }
 
-private let audioPreferencesKey = "recordingAudioSources"
 @MainActor private var audioPreferencesChanged: (@convention(c) (Int32) -> Void)?
 
 @_cdecl("kap2_audio_preferences")
 func kap2AudioPreferences() -> Int32 {
-    Int32(clamping: UserDefaults.standard.integer(forKey: audioPreferencesKey))
+    SettingsStore.shared.current.audioSources
 }
 
-@_cdecl("kap2_set_audio_preferences")
+@_cdecl("kap2_set_audio_source")
 @MainActor
-func kap2SetAudioPreferences(_ sources: Int32) {
-    let value = sources & 3
-    UserDefaults.standard.set(Int(value), forKey: audioPreferencesKey)
-    audioPreferencesChanged?(value)
+func kap2SetAudioSource(_ source: Int32, _ enabled: Bool) {
+    changeAudioPreferences { enabled ? $0 | source : $0 & ~source }
+}
+
+@MainActor
+func changeAudioPreferences(_ change: (Int32) -> Int32) {
+    do { try SettingsStore.shared.update { $0.audioSources = change($0.audioSources) } }
+    catch { AppOptions.shared.publish(issue: L10n.describe(error)) }
+    publishAudioPreferences()
+}
+
+@MainActor
+func publishAudioPreferences() {
+    audioPreferencesChanged?(kap2AudioPreferences())
 }
 
 @_cdecl("kap2_set_audio_preferences_callback")

@@ -11,7 +11,6 @@ extension Kap2DisplayError {
 enum L10n {
     private static let english = "en"
     private static let system = "system"
-    private static let preferenceKey = "languagePreference"
     private static let bundles: [String: Bundle] = {
         let main = Bundle.main
         let directories = [main.resourceURL, main.executableURL?.deletingLastPathComponent()].compactMap { $0 }
@@ -32,10 +31,8 @@ enum L10n {
     static let language = nextLanguage
 
     static var languagePreference: String {
-        guard let value = UserDefaults.standard.string(forKey: preferenceKey), bundles[value] != nil else {
-            return system
-        }
-        return value
+        let value = SettingsStore.shared.current.languagePreference
+        return bundles[value] == nil ? system : value
     }
 
     static var languageRequiresRestart: Bool { nextLanguage != language }
@@ -45,14 +42,10 @@ enum L10n {
         return preferred == system ? systemLanguage : preferred
     }
 
-    static func setLanguagePreference(_ preference: String) -> Bool {
+    static func setLanguagePreference(_ preference: String) throws -> Bool {
         guard preference == system || bundles[preference] != nil else { return false }
         _ = language // Keep the active language fixed until the next launch.
-        if preference == system {
-            UserDefaults.standard.removeObject(forKey: preferenceKey)
-        } else {
-            UserDefaults.standard.set(preference, forKey: preferenceKey)
-        }
+        try SettingsStore.shared.update { $0.languagePreference = preference }
         return true
     }
 

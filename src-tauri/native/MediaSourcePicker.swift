@@ -3,18 +3,15 @@ import AVFoundation
 
 @MainActor
 final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
-    private static let microphonePreference = "cameraOnlyMicrophoneDevice"
     private static let panelWidth: CGFloat = 400
     let mode: MediaCaptureMode
-    private let video = NSPopUpButton()
-    private let microphone = NSPopUpButton()
-    private let record = NSButton()
+    private let video = Kap2ActionPopUpButton()
+    private let microphone = Kap2ActionPopUpButton()
+    private let record = Kap2ActionButton()
     private let notice = NSTextField(wrappingLabelWithString: "")
     private var chosen: MediaCaptureTarget?
     private var observers: [NSObjectProtocol] = []
     private let complete: (MediaCaptureTarget?) -> Void
-
-    private var videoPreference: String { mode == .camera ? "cameraOnlyVideoDevice" : "usbScreenDevice" }
 
     init(mode: MediaCaptureMode, complete: @escaping (MediaCaptureTarget?) -> Void) {
         self.mode = mode
@@ -41,16 +38,17 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
         source.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         source.style(cornerRadius: 16)
 
-        let cancel = NSButton(title: L10n.text("common.cancel"), target: self, action: #selector(cancelSelection))
-        cancel.keyEquivalent = "\u{1b}"
+        let cancel = Kap2ActionButton(title: L10n.text("common.cancel"), target: self, action: #selector(cancelSelection))
+        DesktopShortcut.escape.bind(cancel)
         record.title = L10n.text("recording.record")
         record.target = self
         record.action = #selector(selectInputs)
-        record.keyEquivalent = "\r"
+        DesktopShortcut.accept.bind(record)
         record.bezelStyle = .rounded
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let refreshButton = NSButton(title: L10n.text("common.refresh"), target: self, action: #selector(refresh))
+        let refreshButton = Kap2ActionButton(title: L10n.text("common.refresh"), target: self, action: #selector(refresh))
+        if mode == .device { DesktopShortcut.refresh.bind(refreshButton) }
         let actions = NSStackView(views: mode == .camera ? [spacer, cancel, record] : [refreshButton, spacer, cancel, record])
         actions.spacing = 8
         actions.alignment = .centerY
@@ -71,8 +69,9 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
         }
         panel.initialFirstResponder = video
 
-        reload(videoID: UserDefaults.standard.string(forKey: videoPreference),
-               microphoneID: UserDefaults.standard.string(forKey: Self.microphonePreference))
+        let settings = SettingsStore.shared.current
+        reload(videoID: mode == .camera ? settings.cameraOnlyVideoDevice : settings.usbScreenDevice,
+               microphoneID: settings.cameraOnlyMicrophoneDevice)
         panel.center()
         for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
@@ -159,8 +158,16 @@ final class MediaSourcePicker: NSWindowController, NSWindowDelegate {
     @objc private func selectInputs() {
         guard let videoID = selectedID(video) else { return }
         let microphoneID = mode == .camera ? selectedID(microphone) : nil
-        UserDefaults.standard.set(videoID, forKey: videoPreference)
-        if mode == .camera { UserDefaults.standard.set(microphoneID, forKey: Self.microphonePreference) }
+        do {
+            try SettingsStore.shared.update {
+                if mode == .camera {
+                    $0.cameraOnlyVideoDevice = videoID
+                    $0.cameraOnlyMicrophoneDevice = microphoneID
+                } else {
+                    $0.usbScreenDevice = videoID
+                }
+            }
+        } catch { AppOptions.shared.publish(issue: L10n.describe(error)) }
         chosen = MediaCaptureTarget(mode: mode, videoID: videoID, microphoneID: microphoneID)
         close()
     }

@@ -92,7 +92,8 @@ def verify(root):
     encode(second, 'blue', 900)
     executable = root / 'verify-recovery'
     run('xcrun', 'swiftc', '-swift-version', '6', '-target', 'arm64-apple-macosx15.0',
-        str(REPO / 'src-tauri/native/Localization.swift'),
+        str(REPO / 'src-tauri/native/Localization.swift'), str(REPO / 'src-tauri/native/SettingsStore.swift'),
+        str(REPO / 'src-tauri/native/RecordingShortcut.swift'),
         str(REPO / 'src-tauri/native/RecordingRecovery.swift'), str(REPO / 'src-tauri/native/RecordingJoin.swift'),
         str(REPO / 'src-tauri/native/ScreenRecordingWriter.swift'),
         str(REPO / 'scripts/verify-recovery.swift'), '-o', str(executable))

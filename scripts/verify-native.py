@@ -146,6 +146,9 @@ def main():
 
     with TemporaryDirectory(prefix="kap2-native-") as directory:
         work = Path(directory)
+        profile = work / "native-test-home"
+        profile.mkdir()
+        os.environ["CFFIXED_USER_HOME"] = str(profile)
         fixture = work / "fixture.mp4"
         run("ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=960x540:r=30",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
@@ -157,8 +160,9 @@ def main():
         run_state_tests(fixture)
         run("python3", "scripts/verify-recording-recovery.py")
         run("python3", "scripts/verify-recording-join.py")
-        run_swift_check(work, "verify-history", "Localization", "RecordingLibrary")
-        exporter = run_swift_check(work, "verify-export", "Localization", "VideoExport", "VideoPreview", "ExternalTool")
+        settings_sources = ("Localization", "SettingsStore", "RecordingShortcut")
+        run_swift_check(work, "verify-history", *settings_sources, "RecordingLibrary")
+        exporter = run_swift_check(work, "verify-export", *settings_sources, "VideoExport", "VideoPreview", "ExternalTool")
         verify_av1_fallback(work, exporter)
         verify_ffmpeg_launch_fallback(work, exporter)
         verify_multitrack_audio_export(work, exporter)

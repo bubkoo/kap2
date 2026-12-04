@@ -1,35 +1,34 @@
 import AppKit
 
-enum Kap2Appearance: Int32 {
-    case system, light, dark
-
-    private static let key = "appearancePreference"
-
-    static var selected: Self {
-        Self(rawValue: Int32(clamping: UserDefaults.standard.integer(forKey: key))) ?? .system
-    }
+extension Kap2Appearance {
+    static var selected: Self { SettingsStore.shared.current.appearance }
 
     @MainActor
     func apply() {
-        UserDefaults.standard.set(rawValue, forKey: Self.key)
         NSApp.appearance = switch self {
         case .system: nil
         case .light: NSAppearance(named: .aqua)
         case .dark: NSAppearance(named: .darkAqua)
         }
-        appearanceChanged?(rawValue)
+        appearanceChanged?(bridgeValue)
     }
 }
 
 @MainActor private var appearanceChanged: (@convention(c) (Int32) -> Void)?
 
 @_cdecl("kap2_appearance")
-func kap2Appearance() -> Int32 { Kap2Appearance.selected.rawValue }
+func kap2Appearance() -> Int32 { Kap2Appearance.selected.bridgeValue }
 
 @_cdecl("kap2_set_appearance")
 @MainActor
 func kap2SetAppearance(_ rawValue: Int32) {
-    (Kap2Appearance(rawValue: rawValue) ?? .system).apply()
+    let appearance = Kap2Appearance(bridgeValue: rawValue)
+    do {
+        if appearance != Kap2Appearance.selected {
+            try SettingsStore.shared.update { $0.appearance = appearance }
+        }
+    } catch { AppOptions.shared.publish(issue: L10n.describe(error)) }
+    Kap2Appearance.selected.apply()
 }
 
 @_cdecl("kap2_set_appearance_callback")

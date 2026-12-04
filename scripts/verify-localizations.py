@@ -1,5 +1,6 @@
 """Check language selection and fallback using the built app's resources."""
 
+import os
 import plistlib
 import shutil
 import subprocess
@@ -20,6 +21,10 @@ struct LocalizationProbe {
     }
 
     static func main() throws {
+        let home = ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!
+        precondition(URL.applicationSupportDirectory.resolvingSymlinksInPath().path
+            .hasPrefix(URL(filePath: home).resolvingSymlinksInPath().path + "/"),
+            "The localization check requires an isolated settings directory.")
         let expected = CommandLine.arguments[1]
         let preference = CommandLine.arguments[3]
         let arguments = CommandLine.arguments.dropFirst(4)
@@ -45,11 +50,13 @@ struct LocalizationProbe {
         precondition(decoded.localized.contains(L10n.describe(error)))
         precondition(decoded.english.contains(error.localizedDescription))
 
-        precondition(!L10n.setLanguagePreference("unsupported"))
+        let acceptedUnsupported = try L10n.setLanguagePreference("unsupported")
+        precondition(!acceptedUnsupported)
         precondition(L10n.languagePreference == preference)
         if let change = arguments.first(where: { $0.hasPrefix("set=") }) {
             let next = String(change.dropFirst(4))
-            precondition(L10n.setLanguagePreference(next))
+            let accepted = try L10n.setLanguagePreference(next)
+            precondition(accepted)
             precondition(L10n.languagePreference == next)
             precondition(L10n.language == expected)
             precondition(L10n.languageRequiresRestart == arguments.contains("restart-required"))
@@ -64,6 +71,8 @@ struct LocalizationProbe {
 def verify(app):
     with tempfile.TemporaryDirectory(prefix="kap2-localization-") as folder:
         root = Path(folder)
+        profile = root / "profile"
+        profile.mkdir()
         contents = root / "Probe.app/Contents"
         resources = contents / "Resources"
         executable = contents / "MacOS/probe"
@@ -76,11 +85,14 @@ def verify(app):
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         source = root / "Probe.swift"
         source.write_text(PROBE)
+        native = ROOT / "src-tauri/native"
         subprocess.run(["xcrun", "swiftc", "-swift-version", "6", "-target", "arm64-apple-macosx15.0",
-                        ROOT / "src-tauri/native/Localization.swift", source, "-o", executable], check=True)
+                        native / "Localization.swift", native / "SettingsStore.swift",
+                        native / "RecordingShortcut.swift", source, "-o", executable], check=True)
 
         def probe(language, label, *arguments, preference="system"):
-            subprocess.run([executable, language, label, preference, *arguments], check=True)
+            subprocess.run([executable, language, label, preference, *arguments],
+                           env=dict(os.environ, CFFIXED_USER_HOME=str(profile)), check=True)
 
         for requested, expected in [("en", "en"), ("zh-Hans", "zh-Hans"), ("zh-CN", "zh-Hans"), ("de", "en")]:
             probe(expected, requested, "-AppleLanguages", f"({requested})")
@@ -94,7 +106,7 @@ def verify(app):
 
             subprocess.run(["defaults", "write", identifier, "AppleLanguages", "-array", "en"], check=True)
             probe("en", "choose Simplified Chinese", "set=zh-Hans", "restart-required")
-            probe("zh-Hans", "saved Simplified Chinese", preference="zh-Hans")
+            probe("zh-Hans", "saved Simplified Chinese", "set=system", "restart-required", preference="zh-Hans")
         finally:
             subprocess.run(["defaults", "delete", identifier], check=True)
 

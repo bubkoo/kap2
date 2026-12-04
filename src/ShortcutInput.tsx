@@ -69,8 +69,9 @@ export function parseAccelerator(text: string): RecordingShortcut | undefined {
   return validCode(result.code) ? result : undefined;
 }
 
-export default function ShortcutInput({ shortcut, describedBy, onChange }: {
-  shortcut: RecordingShortcut;
+export default function ShortcutInput({ shortcut, label, describedBy, onChange }: {
+  shortcut?: RecordingShortcut;
+  label?: string;
   describedBy: string;
   onChange: (shortcut: RecordingShortcut) => void;
 }) {
@@ -99,7 +100,8 @@ export default function ShortcutInput({ shortcut, describedBy, onChange }: {
     }
   }
 
-  return <input className="shortcut-input" type="text" readOnly value={capturing ? "" : shortcutLabel(shortcut, t)}
-    aria-label={t("preferences.shortcut.label")} aria-describedby={describedBy} placeholder={t("preferences.shortcut.pressKeys")} onFocus={() => setCapturing(true)}
+  return <input className="shortcut-input" type="text" readOnly value={capturing ? "" : shortcut ? shortcutLabel(shortcut, t) : ""}
+    aria-label={label ?? t("preferences.shortcut.label")} aria-describedby={describedBy}
+    placeholder={t(capturing ? "preferences.shortcut.pressKeys" : "preferences.shortcut.unassigned")} onFocus={() => setCapturing(true)}
     onBlur={() => setCapturing(false)} onKeyDown={capture} onPaste={paste} />;
 }

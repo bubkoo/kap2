@@ -213,7 +213,6 @@ main {
   height: 100%;
   margin: 0;
   opacity: 0;
-  cursor: pointer;
 }
 
 .appearance-options span {
@@ -258,6 +257,20 @@ input:focus-visible {
 .shortcut-row .shortcut-hint { display: none; }
 .shortcut-row:focus-within .shortcut-hint { display: block; }
 
+.shortcut-config { display: flex; align-items: center; gap: 8px; }
+.shortcut-reference { padding: 12px; }
+.shortcut-reference summary { cursor: pointer; }
+.shortcut-reference-group { margin-top: 12px; }
+.shortcut-reference-group h3 { margin: 0 0 4px; font-size: 12px; }
+.shortcut-reference-group dl, .shortcut-reference-group dd { margin: 0; }
+.shortcut-reference-group dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 0;
+}
+.shortcut-reference kbd { font: inherit; white-space: nowrap; }
+
 input[role="switch"] {
   appearance: none;
   flex: 0 0 auto;
@@ -268,7 +281,6 @@ input[role="switch"] {
   border: 1px solid var(--outline);
   border-radius: 10px;
   background: light-dark(#c9c9d0, #56565d);
-  cursor: pointer;
 }
 
 input[role="switch"]::after {
@@ -284,7 +296,7 @@ input[role="switch"]::after {
 
 input[role="switch"]:checked { background: light-dark(#0076ee, #1683ef); }
 input[role="switch"]:checked::after { inset-inline-start: 14px; }
-input[role="switch"]:disabled { opacity: 0.55; cursor: default; }
+input[role="switch"]:disabled { opacity: 0.55; }
 
 .library-actions {
   display: grid;
@@ -303,13 +315,15 @@ button, select, .shortcut-input {
   box-sizing: border-box;
 }
 
-button {
-  font-weight: 550;
-  cursor: pointer;
-}
+button { font-weight: 550; }
 
-button:hover { background: var(--hover); }
-:is(button, select):disabled { opacity: 0.55; cursor: default; }
+:is(button, select, input[type="color"], input[type="radio"], input[role="switch"]):enabled,
+label:has(> :is(select, input[type="color"], input[type="radio"], input[role="switch"]):enabled),
+a[href] { cursor: pointer; }
+
+button:enabled:hover { background: var(--hover); }
+:is(button, select):disabled { opacity: 0.55; }
+:is(button, select, input, textarea):disabled { cursor: default; }
 
 select { max-width: 48%; min-height: 29px; }
 
@@ -319,7 +333,7 @@ select { max-width: 48%; min-height: 29px; }
   min-height: 28px;
   padding-inline: 8px;
   text-align: center;
-  cursor: text;
+  cursor: pointer;
 }
 
 .folder-link {
