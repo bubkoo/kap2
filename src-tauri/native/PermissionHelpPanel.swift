@@ -46,7 +46,7 @@ enum RecordingPermission: String {
 
 @MainActor
 private final class PermissionRequestRow: Kap2SurfaceStack {
-    let allow = NSButton(title: L10n.text("permissions.allow"), target: nil, action: nil)
+    let allow = Kap2ActionButton(title: L10n.text("permissions.allow"), target: nil, action: nil)
     private let outline = CAShapeLayer()
     private let complete: Bool
     private var detached = false
@@ -236,7 +236,7 @@ private final class PermissionDragCard: Kap2SurfaceStack, NSDraggingSource {
 }
 
 @MainActor
-private final class PermissionGuideBackButton: NSButton {
+private final class PermissionGuideBackButton: Kap2ActionButton {
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
 }
 
@@ -256,6 +256,7 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
     let card: PermissionDragCard
     let back: NSButton = PermissionGuideBackButton()
     private let permission: RecordingPermission
+    private var pointerTracking: NSTrackingArea?
     private let arrowSlot = NSView()
     private let arrow = CAShapeLayer()
     private let prompt = NSTextField(wrappingLabelWithString: "")
@@ -277,8 +278,8 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
         back.wantsLayer = true
         back.layer?.cornerRadius = Self.backDiameter / 2
         updateBackSurface()
-        back.keyEquivalent = "\u{1b}"
         back.toolTip = L10n.text("permissions.backHelp")
+        DesktopShortcut.escape.bind(back)
         back.setAccessibilityLabel(L10n.text("permissions.backLabel"))
         let source = NSStackView(views: [back, card])
         source.alignment = .centerY
@@ -304,6 +305,36 @@ private final class PermissionSettingsGuide: Kap2SurfaceStack {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerTracking { removeTrackingArea(pointerTracking) }
+        pointerTracking = nil
+        let rect = cursorHitRect
+        guard !rect.isEmpty else { return }
+        // This guide floats above System Settings while Kap2 is inactive.
+        let area = NSTrackingArea(rect: rect, options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        pointerTracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+
+    override func mouseMoved(with event: NSEvent) {
+        let location = event.locationInWindow
+        guard !card.isDragging, cursorHitRect.contains(convert(location, from: nil)) else { return }
+        let cursor: NSCursor = if !card.isHiddenOrHasHiddenAncestor,
+                                  card.cursorHitRect.contains(card.convert(location, from: nil)) {
+            .openHand
+        } else if back.isEnabled, !back.isHiddenOrHasHiddenAncestor,
+                  back.cursorHitRect.contains(back.convert(location, from: nil)) {
+            .pointingHand
+        } else {
+            .arrow
+        }
+        cursor.set()
+    }
 
     func installArrow(in root: NSView) {
         let view = NSView()
@@ -455,6 +486,8 @@ private final class PermissionGuidePanel: NSPanel {
         content.autoresizingMask = [.width, .height]
         root.addSubview(content)
         contentView = root
+        initialFirstResponder = content.back
+        defaultButtonCell = content.back.cell as? NSButtonCell
         content.installArrow(in: root)
         level = .floating
         isOpaque = false
@@ -462,6 +495,7 @@ private final class PermissionGuidePanel: NSPanel {
         hasShadow = true
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
+        acceptsMouseMovedEvents = true
         becomesKeyOnlyIfNeeded = true
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     }
@@ -520,7 +554,7 @@ final class PermissionHelpPanel: NSPanel {
             settingsGuide = guide
             guideWindow = PermissionGuidePanel(content: guide, title: L10n.text("permissions.guideTitle", ["permission": recordingPermission.name]))
         } else {
-            settings = NSButton(title: L10n.text("permissions.openSettings"), target: nil, action: nil)
+            settings = Kap2ActionButton(title: L10n.text("permissions.openSettings"), target: nil, action: nil)
             requestRow = nil
             settingsGuide = nil
             guideWindow = nil
@@ -537,13 +571,13 @@ final class PermissionHelpPanel: NSPanel {
         detail.alignment = .center
 
         settings.tag = Choice.openSettings.rawValue
-        settings.keyEquivalent = "\r"
-        let dismiss = NSButton(title: canContinueWithoutMicrophone ? L10n.text("common.cancel") : L10n.text("common.later"), target: nil, action: nil)
+        DesktopShortcut.accept.bind(settings)
+        let dismiss = Kap2ActionButton(title: canContinueWithoutMicrophone ? L10n.text("common.cancel") : L10n.text("common.later"), target: nil, action: nil)
         dismiss.tag = Choice.dismiss.rawValue
-        dismiss.keyEquivalent = "\u{1b}"
+        DesktopShortcut.escape.bind(dismiss)
         var buttons = requestRow == nil ? [settings] : []
         if canContinueWithoutMicrophone {
-            let withoutMic = NSButton(title: L10n.text("permissions.continueWithoutMic"), target: nil, action: nil)
+            let withoutMic = Kap2ActionButton(title: L10n.text("permissions.continueWithoutMic"), target: nil, action: nil)
             withoutMic.tag = Choice.continueWithoutMicrophone.rawValue
             buttons.append(withoutMic)
         }
@@ -601,6 +635,8 @@ final class PermissionHelpPanel: NSPanel {
         contentView = content
         defaultButtonCell = settings.cell as? NSButtonCell
         initialFirstResponder = settings
+        let focusOrder = [settings] + buttons.filter { $0 !== settings }
+        for (index, button) in focusOrder.enumerated() { button.nextKeyView = focusOrder[(index + 1) % focusOrder.count] }
         for button in requestRow == nil ? buttons : buttons + [settings] {
             button.target = self
             button.action = #selector(choose(_:))
@@ -742,6 +778,7 @@ final class PermissionHelpPanel: NSPanel {
         if activate {
             NSApp.activate(ignoringOtherApps: true)
             makeKeyAndOrderFront(nil)
+            makeFirstResponder(initialFirstResponder)
         }
     }
 

@@ -85,7 +85,8 @@ final class WindowPicker: NSWindowController, NSWindowDelegate, NSCollectionView
                 message.stringValue = L10n.text("window.empty")
                 message.isHidden = !candidates.isEmpty
                 grid.reloadData()
-                if let chosenID, let index = candidates.firstIndex(where: { $0.windowID == chosenID }) {
+                if !candidates.isEmpty {
+                    let index = candidates.firstIndex { $0.windowID == chosenID } ?? 0
                     grid.selectItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .nearestVerticalEdge)
                 }
             } catch {
@@ -170,8 +171,8 @@ private final class WindowGrid: NSCollectionView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 49 || event.keyCode == 76 {
-            onChoose?(selectionIndexPaths.first?.item ?? 0)
+        if DesktopShortcut.accept.matches(event) || DesktopShortcut.space.matches(event) {
+            if !event.isARepeat, let selected = selectionIndexPaths.first { onChoose?(selected.item) }
         } else {
             super.keyDown(with: event)
         }
@@ -184,7 +185,7 @@ private final class WindowCardItem: NSCollectionViewItem {
     override var isSelected: Bool { didSet { card.selected = isSelected } }
 }
 
-private final class WindowCard: NSButton {
+private final class WindowCard: Kap2ActionButton {
     var onChoose: (() -> Void)?
     var selected = false { didSet { needsDisplay = true } }
     private var hovered = false

@@ -12,6 +12,7 @@ func kap2InitializeRecorderMenu(_ showPreferences: @escaping @convention(c) () -
     RecorderMenu.shared.showPreferences = showPreferences
     AppOptions.shared.initialize()
     RecorderMenu.shared.installApplicationMenu()
+    DockQuit.install()
 }
 
 @MainActor
