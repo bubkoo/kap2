@@ -1,7 +1,7 @@
 import AppKit
 import Carbon
 
-struct RecordingShortcut: Codable, Equatable {
+struct RecordingShortcut: Codable, Equatable, Sendable {
     var code: String
     var control = false
     var option = false
@@ -10,7 +10,7 @@ struct RecordingShortcut: Codable, Equatable {
 
     static let standard = RecordingShortcut(code: "KeyR", option: true, shift: true)
 
-    fileprivate var keyCode: UInt32? {
+    var keyCode: UInt32? {
         Self.keyCodes[code].map(UInt32.init)
     }
 
@@ -75,67 +75,4 @@ struct RecordingShortcut: Codable, Equatable {
         "Comma": kVK_ANSI_Comma, "Period": kVK_ANSI_Period, "Slash": kVK_ANSI_Slash,
         "Backslash": kVK_ANSI_Backslash, "Backquote": kVK_ANSI_Grave
     ]
-}
-
-@MainActor
-final class RecordingHotKey {
-    static let shared = RecordingHotKey()
-
-    private static let signature: OSType = 0x4B415032
-    private var handler: EventHandlerRef?
-    private var registration: EventHotKeyRef?
-    private var identifier: UInt32 = 0
-    private(set) var active: RecordingShortcut?
-
-    func apply(_ shortcut: RecordingShortcut?) throws {
-        guard shortcut != active else { return }
-        guard let shortcut else {
-            if let registration { UnregisterEventHotKey(registration) }
-            registration = nil
-            active = nil
-            return
-        }
-        guard shortcut.isValid, let key = shortcut.keyCode else { throw ShortcutError.invalid }
-        let target = GetApplicationEventTarget()
-        if handler == nil {
-            var type = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            let status = InstallEventHandler(target, { _, event, _ in
-                var received = EventHotKeyID()
-                let status = GetEventParameter(event, EventParamName(kEventParamDirectObject),
-                    EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &received)
-                guard status == noErr, received.signature == RecordingHotKey.signature else {
-                    return OSStatus(eventNotHandledErr)
-                }
-                let id = received.id
-                Task { @MainActor in
-                    let hotKey = RecordingHotKey.shared
-                    if hotKey.active != nil, hotKey.identifier == id {
-                        Recorder.shared.toggleMenuRecording(shortcut: true)
-                    }
-                }
-                return noErr
-            }, 1, &type, nil, &handler)
-            guard status == noErr else { throw ShortcutError.registration }
-        }
-        let nextID = identifier &+ 1
-        let id = EventHotKeyID(signature: Self.signature, id: nextID)
-        var next: EventHotKeyRef?
-        let status = RegisterEventHotKey(key, shortcut.modifiers, id, target, 0, &next)
-        guard status == noErr, let next else { throw ShortcutError.registration }
-        if let registration { UnregisterEventHotKey(registration) }
-        registration = next
-        identifier = nextID
-        active = shortcut
-    }
-
-    enum ShortcutError: Kap2DisplayError {
-        case invalid, registration
-
-        var localizationKey: String {
-            switch self {
-            case .invalid: "preferences.shortcut.invalid"
-            case .registration: "preferences.shortcut.registration"
-            }
-        }
-    }
 }

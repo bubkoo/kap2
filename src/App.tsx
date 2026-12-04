@@ -23,6 +23,8 @@ type AppOptions = {
   lossyGIF: boolean;
   shortcutsEnabled: boolean;
   shortcut: RecordingShortcut;
+  pauseShortcut?: RecordingShortcut;
+  shortcutReference: { title: string; commands: { title: string; keys: string }[] }[];
   shortcutIssue?: string;
   exportFolder: string;
   loginStatus: "enabled" | "requiresApproval" | "off" | "unavailable";
@@ -353,7 +355,27 @@ export default function App() {
             <ShortcutInput shortcut={options.shortcut} describedBy="recording-shortcut-hint"
               onChange={(value) => option("shortcut", value)} />
           </div>}
+          {options?.shortcutsEnabled && <div className="option-row shortcut-row">
+            <span className="option-label">{t("preferences.pauseRecording")}
+              <small className="shortcut-hint" id="pause-shortcut-hint">{t("preferences.shortcut.hint")}</small>
+            </span>
+            <div className="shortcut-config">
+              <ShortcutInput shortcut={options.pauseShortcut} label={t("preferences.pauseRecording")}
+                describedBy="pause-shortcut-hint" onChange={(value) => option("pauseShortcut", value)} />
+              {options.pauseShortcut && <button type="button" aria-label={t("preferences.shortcut.clearPause")}
+                onClick={() => option("pauseShortcut", false)}>{t("preferences.shortcut.clear")}</button>}
+            </div>
+          </div>}
           {options?.shortcutIssue && <p className="option-note">{options.shortcutIssue}</p>}
+          {options?.shortcutReference?.length ? <details className="shortcut-reference">
+            <summary>{t("preferences.shortcut.reference")}</summary>
+            {options.shortcutReference.map((group) => <div className="shortcut-reference-group" key={group.title}>
+              <h3>{group.title}</h3>
+              <dl>{group.commands.map(({ title, keys }) => <div key={title}>
+                <dt>{title}</dt><dd><kbd>{keys}</kbd></dd>
+              </div>)}</dl>
+            </div>)}
+          </details> : null}
         </Group>
         <div className="settings-card">
           <Toggle title={t("preferences.openAtLogin")} description={t("preferences.openAtLogin.hint")}

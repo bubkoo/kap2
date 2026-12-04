@@ -780,8 +780,6 @@ private func drawAreaMask(in bounds: CGRect, excluding area: CGRect, opacity: CG
 private enum AreaGuides: String, CaseIterable {
     case grid, crosshair, none
 
-    static let preferenceKey = "areaSelectionGuides"
-
     var title: String {
         switch self {
         case .grid: L10n.text("area.guide.grid")
@@ -862,8 +860,7 @@ private final class AreaControls: NSStackView {
             guidePicker.addItem(withTitle: guide.title)
             guidePicker.lastItem?.representedObject = guide.rawValue
         }
-        let savedGuides = UserDefaults.standard.string(forKey: AreaGuides.preferenceKey)
-            .flatMap(AreaGuides.init(rawValue:)) ?? .grid
+        let savedGuides = AreaGuides(rawValue: SettingsStore.shared.current.areaSelectionGuides) ?? .grid
         guidePicker.selectItem(withTitle: savedGuides.title)
         guidePicker.setAccessibilityLabel(L10n.text("area.guides"))
         guidePicker.target = self
@@ -936,7 +933,13 @@ private final class AreaControls: NSStackView {
     @objc private func pickRecent(_ sender: NSMenuItem) { onRecent?(sender.tag) }
 
     @objc private func guidesChanged() {
-        UserDefaults.standard.set(guides.rawValue, forKey: AreaGuides.preferenceKey)
+        do {
+            try SettingsStore.shared.update { $0.areaSelectionGuides = guides.rawValue }
+        } catch {
+            let saved = AreaGuides(rawValue: SettingsStore.shared.current.areaSelectionGuides) ?? .grid
+            guidePicker.selectItem(withTitle: saved.title)
+            AppOptions.shared.publish(issue: L10n.describe(error))
+        }
         onGuidesChanged?()
     }
 

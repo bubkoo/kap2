@@ -10,7 +10,7 @@ enum RecorderStatus {
 @MainActor
 func kap2InitializeRecorderMenu(_ showPreferences: @escaping @convention(c) () -> Void) {
     RecorderMenu.shared.showPreferences = showPreferences
-    AppOptions.shared.initializeShortcut()
+    AppOptions.shared.initialize()
     RecorderMenu.shared.installApplicationMenu()
 }
 
@@ -142,7 +142,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         guard let main = NSApp.mainMenu else { return }
         let fileMenu = localizeApplicationMenu(main)
         if let appMenu = main.item(at: 0)?.submenu {
-            appMenu.insertItem(item(L10n.text("preferences.menu"), .preferences, key: ","), at: min(1, appMenu.numberOfItems))
+            appMenu.insertItem(item(L10n.text("preferences.menu"), .preferences, key: DesktopShortcut.preferences.key), at: min(1, appMenu.numberOfItems))
             if let quit = appMenu.items.first(where: { $0.action == #selector(NSApplication.terminate(_:)) }) {
                 // The application menu and the status menu use the same save-before-exit path.
                 quit.target = self
@@ -150,7 +150,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
                 quit.tag = Action.quit.rawValue
             }
         }
-        fileMenu?.insertItem(item(L10n.text("menu.openVideo"), .openVideo, key: "o"), at: 0)
+        fileMenu?.insertItem(item(L10n.text("menu.openVideo"), .openVideo, key: DesktopShortcut.openVideo.key), at: 0)
         let recording = NSMenuItem(title: L10n.text("preferences.recording"), action: nil, keyEquivalent: "")
         recording.submenu = applicationRecordingMenu
         applicationRecordingMenu.delegate = self
@@ -226,7 +226,11 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             timing.isEnabled = false
             menu.addItem(timing)
             menu.addItem(.separator())
-            menu.addItem(item(status == .recording ? L10n.text("recording.pause") : L10n.text("recording.resume"), .pause))
+            let shortcut = RecordingHotKey.shared.active(.pause)
+            let pause = item(status == .recording ? L10n.text("recording.pause") : L10n.text("recording.resume"), .pause,
+                             key: shortcut?.menuKey ?? "")
+            if let shortcut { pause.keyEquivalentModifierMask = shortcut.menuModifiers }
+            menu.addItem(pause)
             menu.addItem(item(L10n.text("recording.stop"), .stop))
             menu.addItem(.separator())
             menu.addItem(item(L10n.text("recording.discardMenu"), .discard, key: "d"))
@@ -234,7 +238,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             if status == .selecting {
                 menu.addItem(item(L10n.text("recording.cancelSelection"), .stop))
             } else {
-                let shortcut = RecordingHotKey.shared.active
+                let shortcut = RecordingHotKey.shared.active(.record)
                 let prepare = item(L10n.text("recording.start"), .prepare, key: shortcut?.menuKey ?? "")
                 if let shortcut { prepare.keyEquivalentModifierMask = shortcut.menuModifiers }
                 menu.addItem(prepare)
@@ -256,7 +260,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         }
         if !applicationMenu {
             menu.addItem(.separator())
-            menu.addItem(item(L10n.text("menu.quit"), .quit, key: "q"))
+            menu.addItem(item(L10n.text("menu.quit"), .quit, key: DesktopShortcut.quit.key))
         }
     }
 
@@ -268,7 +272,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         menu.addItem(microphoneMenu(enabled: audio & 2 != 0))
 
         menu.addItem(.separator())
-        if !applicationMenu { menu.addItem(item(L10n.text("menu.openVideo"), .openVideo, key: "o")) }
+        if !applicationMenu { menu.addItem(item(L10n.text("menu.openVideo"), .openVideo, key: DesktopShortcut.openVideo.key)) }
         let recordingHistory = item(L10n.text("history.recording.title"), .history)
         recordingHistory.isEnabled = RecordingLibrary.shared.hasVisibleEntries
         menu.addItem(recordingHistory)
@@ -282,7 +286,7 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         if !applicationMenu {
-            menu.addItem(item(L10n.text("preferences.menu"), .preferences, key: ","))
+            menu.addItem(item(L10n.text("preferences.menu"), .preferences, key: DesktopShortcut.preferences.key))
         }
         let agent = item(L10n.text("menu.agentAccess"), .agentAccess)
         agent.state = AgentControl.isEnabled ? .on : .off
@@ -363,8 +367,8 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
             case .pause: recorder.togglePause()
             case .stop: recorder.stop()
             case .discard: recorder.discardRecording()
-            case .systemAudio: kap2SetAudioPreferences(kap2AudioPreferences() ^ 1)
-            case .microphoneOff: kap2SetAudioPreferences(kap2AudioPreferences() & ~2)
+            case .systemAudio: changeAudioPreferences { $0 ^ 1 }
+            case .microphoneOff: changeAudioPreferences { $0 & ~2 }
             case .microphoneDevice: AppOptions.shared.selectMicrophone(value, enable: true)
             case .preferences:
                 recorder.dismissPicker()

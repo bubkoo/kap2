@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kap2 user settings, version 2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "settings"],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "appearance", "languagePreference", "shortcutsEnabled", "shortcut",
+        "recordingCountdown", "showCursor", "highlightClicks", "captureFPS", "systemAudio",
+        "microphone", "areaSelectionGuides", "loopPlayback", "loopExports", "lossyGIF"
+      ],
+      "properties": {
+        "appearance": { "enum": ["system", "light", "dark"], "default": "system" },
+        "languagePreference": { "type": "string", "minLength": 1, "default": "system" },
+        "shortcutsEnabled": { "type": "boolean", "default": true },
+        "shortcut": { "$ref": "#/$defs/shortcut" },
+        "pauseShortcut": { "$ref": "#/$defs/shortcut" },
+        "recordingCountdown": { "type": "boolean", "default": true },
+        "showCursor": { "type": "boolean", "default": true },
+        "highlightClicks": { "type": "boolean", "default": false },
+        "captureFPS": { "enum": [30, 60], "default": 30 },
+        "systemAudio": { "type": "boolean", "default": false },
+        "microphone": { "type": "boolean", "default": false },
+        "microphoneID": { "type": "string" },
+        "areaSelectionGuides": { "enum": ["grid", "crosshair", "none"], "default": "grid" },
+        "cameraOnlyVideoDevice": { "type": "string" },
+        "cameraOnlyMicrophoneDevice": { "type": "string" },
+        "usbScreenDevice": { "type": "string" },
+        "loopPlayback": { "type": "boolean", "default": true },
+        "loopExports": { "type": "boolean", "default": true },
+        "lossyGIF": { "type": "boolean", "default": false },
+        "exportFolderPath": { "type": "string" },
+        "exportFolderBookmark": { "type": "string", "contentEncoding": "base64" }
+      }
+    }
+  },
+  "$defs": {
+    "shortcut": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "control", "option", "shift", "command"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "control": { "type": "boolean" },
+        "option": { "type": "boolean" },
+        "shift": { "type": "boolean" },
+        "command": { "type": "boolean" }
+      }
+    }
+  }
+}

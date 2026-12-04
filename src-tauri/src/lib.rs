@@ -121,7 +121,7 @@ unsafe extern "C" {
     fn kap2_restore_menu_bar_mode_if_idle();
     fn kap2_set_quit_callback(callback: extern "C" fn());
     fn kap2_audio_preferences() -> i32;
-    fn kap2_set_audio_preferences(sources: i32);
+    fn kap2_set_audio_source(source: i32, enabled: bool);
     fn kap2_set_audio_preferences_callback(callback: extern "C" fn(i32));
     fn kap2_set_app_options_callback(callback: extern "C" fn(*const c_char));
     fn kap2_publish_app_options();
@@ -154,7 +154,6 @@ unsafe extern "C" {
 
 #[tauri::command]
 fn audio_preferences() -> i32 {
-    // UserDefaults supports concurrent reads and writes.
     unsafe { kap2_audio_preferences() }
 }
 
@@ -163,16 +162,8 @@ fn set_audio_preferences(app: tauri::AppHandle, source: i32, enabled: bool) -> R
     if source != 1 && source != 2 {
         return Err("Unsupported audio source".into());
     }
-    app.run_on_main_thread(move || unsafe {
-        let current = kap2_audio_preferences();
-        let next = if enabled {
-            current | source
-        } else {
-            current & !source
-        };
-        kap2_set_audio_preferences(next);
-    })
-    .map_err(|error| error.to_string())
+    app.run_on_main_thread(move || unsafe { kap2_set_audio_source(source, enabled) })
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

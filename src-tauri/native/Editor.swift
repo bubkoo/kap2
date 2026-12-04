@@ -986,7 +986,9 @@ final class Editor: NSWindowController {
     }
 
     @objc private func playbackLoopChanged() {
-        AppOptions.shared.loopPlayback = loopPlayback.state == .on
+        let options = AppOptions.shared
+        options.setLoopPlayback(loopPlayback.state == .on)
+        loopPlayback.state = options.loopPlayback ? .on : .off
     }
 
     private func playbackDidEnd() {
