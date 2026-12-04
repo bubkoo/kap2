@@ -260,11 +260,11 @@ Use Launch Services to exercise reopening and opening files through the same nat
 
 ### Details
 
-A running accessory App receives a reopen event on background opens. On this Mac, a foreground reopen activates the App before the callback. Opening a video while the recorder selection or permission panel is visible requires closing that panel when the video reaches the editor.
+A running accessory App receives a reopen event on background opens. A foreground open can activate Kap2 and then lose focus to another app before Launch Services delivers the callback. The native handler sees an inactive app and leaves the capture windows closed. Opening a video while the recorder selection or permission panel is visible requires closing that panel when the video reaches the editor.
 
 ### Suggested Action
 
-Run the desktop window regressions with a unique temporary bundle identity, a synthetic video and an isolated history directory. Confirm the panel is visible before opening the video. For Dock minimization, also check that a plain AppKit window reaches its minimized state in the same environment.
+Run the desktop window regressions with a unique temporary bundle identity, a synthetic video and an isolated history directory. Confirm the panel is visible before opening the video. Replay a run with fresh fixtures only when AppKit reports that a different application took the foreground during a focus-dependent check. Verify conversion preview loading independently of the window's key status. For Dock minimization, also check that a plain AppKit window reaches its minimized state in the same environment.
 
 ### Metadata
 
@@ -277,8 +277,8 @@ Run the desktop window regressions with a unique temporary bundle identity, a sy
 - Scope: Foreground and background reopen events and editor imports on macOS
 - Authority: Event delivery to the native verifier and window states read from the test process
 - Revalidation: Run `npm run verify:native -- --desktop-windows` after changing reopen or file-open routing
-- Validation: verified for reopen and import on macOS 26.5.2
-- Last-Validated: 2026-12-03
+- Validation: foreground loss reproduced between activation and reopen, and the desktop suite passed after replaying in a fresh bundle on macOS 26.5.2
+- Last-Validated: 2026-12-04
 - Evidence: [upstream validation](../docs/upstream-validation.md)
 
 ### Resolution
@@ -670,3 +670,437 @@ Use a two-tone fixture, count output audio streams, and decode each one. Check t
 - Scope: AV1 and WebM export from multi-track recordings
 - Validation: The old AV1 export retained one track. Both updated formats retained two decodable tracks and muted both when requested.
 - Last-Validated: 2026-12-04
+
+## [LRN-20261204-022] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit editor accessibility
+
+### Summary
+
+Expose separately adjustable controls for a custom-drawn timeline through child views backed by the same edit state.
+
+### Details
+
+SwiftPM's Swift 6 build rejected sending a custom `NSAccessibilityElement` through an actor hop from its Objective-C overrides. Main-actor `NSView` children expose the playhead and trim endpoints as sliders. Their hit tests defer pointer handling to the filmstrip, so accessibility actions and pointer gestures use the same edit callbacks.
+
+### Suggested Action
+
+Use the strict package build to verify actor isolation. In the native editor test, exercise a pointer drag and then set the playhead and trim through accessibility before exporting the selected range.
+
+### Metadata
+
+- Source: native timeline implementation and desktop verification
+- Related Files: [editor timeline](../src-tauri/native/EditorTimeline.swift), [window verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-appkit-timeline-accessibility-actions
+
+### Context Maintenance
+
+- Scope: Custom-drawn recording timeline on Swift 6 and AppKit
+- Validation: The native suite passed. The desktop check decoded the filmstrip, verified drag and undo, and exported the three-second trim selected by the same model.
+- Last-Validated: 2026-12-04
+
+## [LRN-20261204-023] performance
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Native timeline thumbnails
+
+### Summary
+
+Timeline zoom can discard visible thumbnail coverage while the existing cache still contains frames for the same source.
+
+### Details
+
+Zoom changes the number of filmstrip tiles and recalculates every sample time. The renderer requests those exact time keys and redraws before the asynchronous batch starts. An isolated 15-second source had 16 visible tiles at Fit, zero painted tiles immediately after zoom, and all 16 painted at the next complete sample about 119 ms later.
+
+### Suggested Action
+
+Reuse same-source thumbnails by timeline time while a more detailed set decodes. Measure coverage immediately after a zoom and after the batch settles. Verify a source change clears previous coverage and hover previews still request their own frame.
+
+### Metadata
+
+- Source: AppKit bitmap coverage probe with a synthetic video
+- Related Files: [timeline projection](../src-tauri/native/TimelineEditing.swift), [filmstrip renderer](../src-tauri/native/EditorTimeline.swift), [frame cache](../src-tauri/native/TimelineFrames.swift)
+- Pattern-Key: kap2-zoom-preserve-filmstrip-coverage
+
+### Context Maintenance
+
+- Scope: Zooming a ready filmstrip in the recording editor
+- Validation: The AppKit regression failed on the original implementation and passed with the fallback. The 15-second probe kept all 16 visible tiles through consecutive zooms. It verified 17 new samples replaced their fallback images and a source switch discarded all old pixels before drawing new frames.
+- Last-Validated: 2026-12-04
+
+## [LRN-20261204-024] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Native timeline trim
+
+### Summary
+
+The trim frame and its handles should share the same source-time boundaries for drawing, hit testing, and accessibility.
+
+### Details
+
+The old thin outer stroke appeared only when the timeline was first responder. A visual width change and a drag target change are separate decisions. The narrow handles draw at 10 points while the drag target retains 12 points and the grab offset remains relative to the true trim time. At a zoomed viewport edge, the outline continues horizontally and only shows a rounded end or grip if that trim boundary is visible.
+
+### Suggested Action
+
+Compare focused and unfocused AppKit snapshots when checking for an extra border. Drag the outer part of each handle in the desktop regression so a visible area outside the old hit target cannot go untested.
+
+### Metadata
+
+- Source: User reference and AppKit trim style probe
+- Related Files: [timeline view](../src-tauri/native/EditorTimeline.swift), [window flow regression](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-native-trim-frame-matches-hit-target
+
+### Context Maintenance
+
+- Scope: Editor filmstrip trim controls
+- Validation: Focused and unfocused snapshots matched at 512 and 1000 points. The desktop check dragged both 10-point handles from 11 points outside their time boundary and exported the selected three seconds.
+- Last-Validated: 2026-12-04
+
+## [LRN-20261204-025] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit visual verification
+
+### Summary
+
+Use the rendered PNG's embedded ICC profile when comparing an AppKit snapshot to an sRGB reference.
+
+### Details
+
+The timeline's sRGB blue appeared numerically different when the probe converted the result of `NSBitmapImageRep.colorAt` directly. Converting the rendered PNG from its embedded Display profile gave `#0F7EFE` for the intended `#0F7EFF`. The source is color-managed, and the working display channels alone do not describe the intended sRGB color.
+
+### Suggested Action
+
+Use bitmap comparisons for geometry and relative colors. For an exact screenshot color, convert its embedded profile to sRGB and allow one channel value for display quantization.
+
+### Metadata
+
+- Source: Local AppKit color sampling at 512 and 1000 points
+- Related Files: [timeline view](../src-tauri/native/EditorTimeline.swift)
+- Pattern-Key: kap2-appkit-snapshot-color-profile
+
+## [LRN-20261204-026] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Settings migration and test isolation
+
+### Summary
+
+Test a user-wide settings file with an isolated home as well as a unique bundle identifier.
+
+### Details
+
+A unique bundle ID separates legacy UserDefaults, but the versioned settings file resolves through the user's Application Support directory. The localization probe now sets an isolated home and checks the resolved directory before changing a preference. Small Swift probes that compile localization directly also need the settings and shortcut value types.
+
+### Suggested Action
+
+Check the import with legacy defaults and then reopen the settings in a separate process. Include a real export folder bookmark in the fixture and validate the resulting JSON against the checked-in schema.
+
+### Metadata
+
+- Source: Native desktop, localization, and cross-process settings verification
+- Related Files: [settings store](../src-tauri/native/SettingsStore.swift), [localization probe](../scripts/verify-localizations.py)
+- Pattern-Key: kap2-user-settings-test-isolation
+
+## [LRN-20261204-027] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: high
+**Status**: resolved
+**Area**: Local macOS signing and Screen Recording
+
+### Summary
+
+Use the same certificate and designated requirement when replacing a locally installed Kap2.
+
+### Details
+
+The login Keychain's dedicated self-signed identity was absent from `security find-identity -v -p codesigning`. Signing by its leaf fingerprint with `--timestamp=none` worked. An explicit requirement for `codesign --verify` must use `-R=` so it is parsed as an inline requirement. Local packaging bundles the app with `--no-sign`, applies the dedicated signature and verifies it before installation.
+
+### Suggested Action
+
+Verify that each bundle satisfies the other's designated requirement and that the builds have different CDHashes. Grant access to the first installed bundle and verify the second immediately after updating. Exercise a real capture against a synthetic window and compare the complete settings document across both launches.
+
+When checking the designated requirement from a subprocess, search both output streams. `codesign -d -r-` can put `designated =>` on stdout while the diagnostic lines go to stderr.
+
+### Metadata
+
+- Source: Apple Silicon macOS local update from 0.1.0 to 0.1.1
+- Validation: Same certificate and designated requirement, distinct CDHashes, 19 settings preserved, and 2.053-second H.264 capture decoded successfully after updating.
+- Related Files: [local signing](../scripts/local-signing.sh), [package script](../scripts/package-macos.sh), [local installer](../scripts/install-local.sh)
+- Pattern-Key: kap2-local-signing-screen-recording-continuity
+
+## [LRN-20261204-028] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: high
+**Status**: resolved
+**Area**: AppKit cursor tracking
+
+### Summary
+
+Bound cursor rectangles and tracking areas to the view's hit region.
+
+### Details
+
+With clipping disabled on modern AppKit, an 82 × 29 point button reported a visible rectangle of 230 × 182 points. Registering that rectangle extended the cursor region over adjacent controls. Use the intersection of `bounds` and `visibleRect` for cursor rectangles and pointer tracking. Use the same hit test for custom hover and drag targets.
+
+### Suggested Action
+
+Probe the registration rectangle when validating native controls. Cover a disabled control, pointer movement beyond a custom view, and floating controls whose windows never become key. Use active-always mouse tracking for a floating control that must respond while another app is active.
+
+### Metadata
+
+- Source: AppKit cursor probes on macOS 26 and the [Apple NSView clipping documentation](https://developer.apple.com/documentation/appkit/nsview/clipstobounds)
+- Related Files: [action controls](../src-tauri/native/ActionControls.swift), [editor timeline](../src-tauri/native/EditorTimeline.swift), [desktop regression](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-appkit-cursor-bounds-and-nonkey-panels
+
+## [LRN-20261204-029] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: macOS Files & Folders authorization
+
+### Summary
+
+Follow the Documents authorization request across process launches before changing history behavior.
+
+### Details
+
+Opening Recording History checks and previews files saved in its index, including files outside the recording directory. Documents is a separate TCC service. The first logged Documents request from the fixed-certificate build encountered a mismatch with the existing code requirement and prompted for approval. After approval, a new process from the same installed bundle received access with no prompt.
+
+### Suggested Action
+
+Correlate the TCC context, attribution, prompting, and result for a particular service using the request ID. Check the installed application path and designated requirement independently. Count protected-folder paths by directory without opening or logging the individual files.
+
+### Metadata
+
+- Source: Local macOS `SystemPolicyDocumentsFolder` logs and installed signature verification
+- Related Files: [recording history](../src-tauri/native/RecordingLibrary.swift), [local signing](../scripts/local-signing.sh)
+- Pattern-Key: kap2-documents-tcc-across-relaunch
+
+## [LRN-20261204-030] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Editor playback and timeline gestures
+
+### Summary
+
+Treat a completed pointer seek as a playback intent change.
+
+### Details
+
+Beginning a timeline gesture already pauses the player while the drag is active. The editor still intends to play, so an ordinary gesture completion restarts playback at the timeline position. The dedicated seek completion event clears that intent before syncing the player to the final position. Trim gestures and canceled seeks use the ordinary completion path.
+
+### Suggested Action
+
+Test a click while the native player is advancing. After release, wait for playback to settle and check that the timeline stays at the clicked position and Play can resume from there.
+
+### Metadata
+
+- Source: Native window check reproduced the automatic resume before the change and passed afterward.
+- Related Files: [timeline gestures](../src-tauri/native/EditorTimeline.swift), [editor playback](../src-tauri/native/Editor.swift), [desktop regression](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-pause-after-completed-pointer-seek
+
+## [LRN-20261204-031] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Editor trim history
+
+### Summary
+
+Refresh undo and redo controls after the undo manager finishes the operation.
+
+### Details
+
+On macOS, both `canUndo` and `canRedo` were true inside the undo and redo callbacks of a one-edit probe. The completed state was available in `Notification.Name.NSUndoManagerDidUndoChange` and `Notification.Name.NSUndoManagerDidRedoChange`. Restore only the saved trim bounds so either direction can keep the active playhead, including a playhead outside the restored interval.
+
+### Suggested Action
+
+Check button availability after both history directions and after a new edit discards redo. Move the playhead independently before undoing a trim so the regression test can detect an unintended seek.
+
+### Metadata
+
+- Source: Local Swift `UndoManager` probe and native editor window regression
+- Related Files: [editor controls](../src-tauri/native/Editor.swift), [timeline history](../src-tauri/native/EditorTimeline.swift), [desktop regression](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-trim-history-range-and-completion-state
+
+## [LRN-20261204-032] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Timeline trim and preview synchronization
+
+### Summary
+
+Keep the playhead independent of a draft trim and check it against the committed range.
+
+### Details
+
+The same selection setter handled all three handles and copied the trim handle time into the playhead. The draft now changes only the selected bounds. A committed trim moves an excluded playhead to the in point. Range-only playback updates leave the player's current frame in place. Undo and redo restore bounds with the current playhead.
+
+### Suggested Action
+
+Assert the playhead both before mouse-up and after commit. Use an in-range left drag and an excluding right drag, and wait for the native preview to reach the in point. Reacquire the test editor's key window before testing Play because playback is conditional on window focus.
+
+### Metadata
+
+- Source: Native editor window regression and a failing Swift probe of both trim handles
+- Related Files: [timeline selection](../src-tauri/native/TimelineEditing.swift), [trim gestures](../src-tauri/native/EditorTimeline.swift), [window regression](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-preserve-playhead-until-trim-commit
+
+## [LRN-20261204-033] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording mask and countdown
+
+### Summary
+
+Carry the selection shade into the recording overlay and start its fade on the final countdown tick.
+
+### Details
+
+The recording overlay takes over before the countdown starts, so assigning the recording opacity in its initializer brightens the screen too early. Initialize both surfaces at the selection opacity. The countdown passes its remaining wall time on the final tick. Animate the four shaded pieces' opacity independently of the outline, and prepare hidden display surfaces so a tracked window can move between displays with the same shade.
+
+### Suggested Action
+
+Verify the mask at the second tick, its presentation opacity during the final tick, and the final recording opacity. The countdown-disabled path sets the recording shade immediately.
+
+### Metadata
+
+- Source: Native countdown and selection overlay window regression
+- Related Files: [countdown](../src-tauri/native/RecordingCountdown.swift), [overlay](../src-tauri/native/RegionPicker.swift), [recorder](../src-tauri/native/Recorder.swift)
+- Pattern-Key: kap2-final-countdown-mask-fade
+
+## [LRN-20261204-034] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: pending
+**Area**: Editor preview sizing
+
+### Summary
+
+Check the physical pixel cap when a small source leaves large margins in the editor.
+
+### Details
+
+A 960 × 504 source was displayed at exactly 960 × 504 physical pixels inside a 2080 × 1520 Retina editor. The preview fit helper caps the scale at one backing pixel per source pixel. The export result also uses this helper when calculating its preferred window size, so a global cap change would also resize that window.
+
+### Metadata
+
+- Source: Pixel measurement of the editor screenshot and the preview sizing code
+- Related Files: [video preview](../src-tauri/native/VideoPreview.swift), [result layout](../src-tauri/native/ExportResultView.swift)
+- Pattern-Key: kap2-editor-preview-pixel-fit-cap
+
+## [LRN-20261204-035] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: low
+**Status**: resolved
+**Area**: Recording alignment guides
+
+### Summary
+
+Measure guide strokes in backing pixels before deciding whether the opacity or the geometry is too strong.
+
+### Details
+
+The grid and crosshair share a 1.5-point white stroke and a narrower dashed dark stroke. At 2× scale the white stroke nominally spans three pixels. The screenshot showed four affected pixels on black content because of antialiasing at fractional positions. A one-backing-pixel stroke centered on a backing pixel can keep the alignment marks thin and crisp.
+
+The native window check renders both guides into a bitmap and verifies that each axis occupies one backing pixel away from crossings.
+
+### Metadata
+
+- Source: Pixel measurement of the user's selection screenshot and the AppKit guide drawing code
+- Related Files: [selection drawing](../src-tauri/native/RegionPicker.swift)
+- Pattern-Key: kap2-guide-stroke-backing-pixels
+
+## [LRN-20261204-036] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: macOS window lifecycle
+
+### Summary
+
+Scope Dock Quit to its Apple Event sender and preserve AppKit's quit handler for other requests.
+
+### Details
+
+The Dock's ordinary Quit command delivered a quit Apple Event from `com.apple.dock` with no quit reason. A real Dock click in a two-window test app closed only the front editor through the new handler. An `NSRunningApplication.terminate()` request reached AppKit's original handler. AppKit installs that handler during launch. The Dock can leave the app without a main or key window, so use the ordered windows as a fallback. AppKit's `canBecomeMain` also depends on visibility. Test minimized windows with `isMiniaturized`.
+
+### Metadata
+
+- Source: Apple Event probe, two-window Dock test, and Launch Services reopen regression
+- Related Files: [Dock handling](../src-tauri/native/DockQuit.swift), [window flow](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-dock-quit-apple-event-sender
+
+## [LRN-20261204-037] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: History window opening
+
+### Summary
+
+Measure full native row layout separately from history parsing, filesystem checks, and thumbnail decoding.
+
+### Details
+
+With 131 synthetic recordings, the first recording-history open took about 1.58 seconds. The stack's `fittingSize` call took about 1.18 seconds, and discovery for 13 paths took about 100 ms. With 46 synthetic exports, the window took about 300–330 ms while the file visibility filter took about 0.2 ms. Synchronous row construction and AppKit layout dominate both paths. Use an isolated media profile when repeating the benchmark.
+
+The history windows now present before validation starts. Background catalog checks and reusable table rows brought the first usable lists to about 59 ms and 82 ms on the same two sample sizes. The table created five recording cells and ten export cells on the first viewport. The recording check also verifies that an offscreen item gains media metadata only after scrolling to it.
+
+### Metadata
+
+- Source: Section timings from temporary builds of the recording and export history windows
+- Related Files: [recording history](../src-tauri/native/LibraryWindow.swift), [export history](../src-tauri/native/ExportHistory.swift)
+- Pattern-Key: kap2-history-first-layout-blocking
+
+## [LRN-20261204-038] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: active
+**Area**: AppKit history table layout
+
+### Summary
+
+Reserve a gap within the history rows when an overlay scroller shares their scroll view.
+
+### Details
+
+On macOS 26.5.2, a 640-point scroll view kept its full clip width with a 17-point overlay scroller starting at x=623. The legacy style ended the clip at x=623. With the overlay style, adding a 23-point trailing content inset shifted both the fitted table column and the scroller left by 23 points.
+
+### Suggested Action
+
+Keep the scroll view at its full width and reserve trailing space within each row's card for the overlay scroller and a small gap. Keep that space reserved while the scroller is transparent. The legacy layout already makes room for the scroller.
+
+### Metadata
+
+- Source: AppKit layout probe and recording and export history review
+- Related Files: [shared history table](../src-tauri/native/HistoryNavigation.swift)
+- Pattern-Key: kap2-history-overlay-scroller-gap

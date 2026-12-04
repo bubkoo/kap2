@@ -18,13 +18,21 @@ Choose **Discard Recording…** from the recording menu to end an active or paus
 
 Open **Preferences…** from the right-click menu or the toolbar’s **More Options** button. Set cursor visibility, click highlights and the 30 or 60 FPS screen capture rate in **Recording**. Enable **System Audio** and **Microphone** independently, or choose a microphone from the menu or Preferences. Kap2 uses the system default input when the preferred device is disconnected and reports an error when neither input is available. If microphone access is denied, open System Settings or choose **Continue Without Microphone** for the current recording.
 
-**General** includes appearance, the global recording shortcut and **Start Automatically**. The shortcut can be disabled or replaced.
+**General** includes appearance, global recording shortcuts and **Start Automatically**. Assign a separate pause and resume shortcut if you need it. **Shortcuts by Window** lists the local commands. Press `1`, `2` or `3` to select Area, Window or Full Screen from the recording toolbar. Press `⌘R` to refresh USB devices.
 
 ## Edit and export
 
-Playback loops over the selected time range while the editor is in focus. Press Space to play or pause, hover the timeline to preview a frame, and use the two handles to trim time. The editor previews and exports the whole frame at the selected output size. Use the speaker control to mute preview and export audio.
+The filmstrip appears when a recording opens in the editor. Click the ruler or the filmstrip to seek. Hover over the filmstrip to preview a frame, or drag the handles to trim. Option-drag inside the selected range to move the whole cut. Press Escape to cancel a drag. Undo and redo apply to committed trim changes.
 
-Set the output size using either linked pixel field or a percentage preset, then set the frame rate. Choose MP4 (H.264, H.265 or AV1), WebM, GIF or APNG. GIF shows an estimated file size when no editing plugin is selected. **Loop** controls playback repetition for GIF and APNG. Choose **Save to Disk**, **Copy to Clipboard**, **Open With…**, or an installed share plugin, then click **Convert**. The result offers actions to copy, open and reveal the file. **Back to Editing** or Esc returns to the original recording with the same settings. Press Esc during an export to cancel it.
+Press Space to play or pause. Use Left and Right to step through the source at its frame rate. Hold Option to adjust the start, or Shift to adjust the end. Press I or O to set the corresponding endpoint at the playhead. Use the zoom buttons, pinch on a trackpad, or hold Command while scrolling to zoom around the pointer. **Fit** returns to the whole source.
+
+Playback loops over the selected time range while the editor is in focus. The editor previews and exports the whole frame at the selected output size. Use the speaker control to mute preview and export audio.
+
+Set the output size using either linked pixel field or a percentage preset, then set the frame rate. Choose MP4 (H.264, H.265 or AV1), WebM, GIF or APNG. GIF shows an estimated file size when no editing plugin is selected. **Loop** controls playback repetition for GIF and APNG. Choose **Save to Disk**, **Copy to Clipboard**, **Open With…**, or an installed share plugin, then click **Convert** or press `⌘↩`.
+
+**Save to Disk** writes to the folder in **Preferences → Export**. The filename defaults to `source-edited.mp4` for an MP4, then `source-edited 2.mp4` if that name already exists. Click **Save As…** beside **Convert** or press `⌘⇧↩` to enter a different name or choose a location. If the default folder is unavailable, Kap2 asks where to save.
+
+Each video opens in its own editor, and each conversion opens its own result window. **Back to Editing** brings the source editor forward. Press Esc during a conversion to cancel it. In a finished result, use Space to toggle playback, `⌘C` to copy the file, Return to open it or Esc to return to editing.
 
 Use the **Export** preferences to set the default save folder, animation looping and lossy GIF compression. The **Export History** window lists conversion outcomes and provides actions for the exported file or the original recording.
 
