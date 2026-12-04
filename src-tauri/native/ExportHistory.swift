@@ -22,7 +22,7 @@ final class ExportHistory {
     struct Entry: Codable, Identifiable {
         let id: UUID
         let source: URL
-        let output: URL
+        var output: URL
         let format: VideoExport
         let date: Date
         var status = Status.exporting
@@ -82,12 +82,13 @@ final class ExportHistory {
     }
 
     func finish(_ id: UUID, status: Status, detail: String? = nil, errorCode: String? = nil,
-                localizedDetail: L10n.Message? = nil) {
+                localizedDetail: L10n.Message? = nil, output: URL? = nil) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[index].status = status
         entries[index].detail = localizedDetail?.english ?? detail
         entries[index].localizedDetail = localizedDetail
         entries[index].errorCode = errorCode
+        if let output { entries[index].output = output }
         if status == .completed || actions[id]?.retry == nil { actions[id] = nil }
         persist()
     }

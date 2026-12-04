@@ -1,10 +1,10 @@
 import AppKit
 import AVFoundation
-import Carbon.HIToolbox
 
 @MainActor
 final class Editor: NSWindowController {
     var onImport: (([URL]) -> Void)?
+    var onClose: (() -> Void)?
     private let library = RecordingLibrary.shared
     private var entryID: UUID?
     private var restoring = false
@@ -12,9 +12,13 @@ final class Editor: NSWindowController {
     private let preview = VideoPreview(frame: .zero)
     private var videoSize = CGSize.zero
     private let timeline = EditorTimeline(frame: .zero)
-    private let playback = NSButton()
-    private let mute = NSButton()
-    private let loopPlayback = NSButton()
+    private let playback = Kap2ActionButton()
+    private let mute = Kap2ActionButton()
+    private let loopPlayback = Kap2ActionButton()
+    private let undoTrim = Kap2ActionButton()
+    private let redoTrim = Kap2ActionButton()
+    private let trimLeft = Kap2ActionButton()
+    private let trimRight = Kap2ActionButton()
     private var wantsPlayback = false
     private var reachedPlaybackEnd = false
     private var muteAudio = false
@@ -26,33 +30,30 @@ final class Editor: NSWindowController {
     private let hoverTime = NSTextField(labelWithString: "")
     private var hoverGenerator: AVAssetImageGenerator?
     private var hoverTask: Task<Void, Never>?
-    private let formatPicker = NSPopUpButton()
-    private let destinationPicker = NSPopUpButton()
-    private let editPluginButton = NSButton()
+    private var hoverLeading: NSLayoutConstraint?
+    private let formatPicker = Kap2ActionPopUpButton()
+    private let destinationPicker = Kap2ActionPopUpButton()
+    private let editPluginButton = Kap2ActionButton()
     private let widthField = NSTextField()
     private let heightField = NSTextField()
-    private let scalePicker = NSPopUpButton()
+    private let scalePicker = Kap2ActionPopUpButton()
     private let fpsField = NSTextField()
-    private let loopExport = NSButton(checkboxWithTitle: L10n.text("export.loop"), target: nil, action: nil)
+    private let loopExport = Kap2ActionButton(checkboxWithTitle: L10n.text("export.loop"), target: nil, action: nil)
     private var loopOverride: Bool?
     private let scales = [100, 75, 50, 33, 25, 20, 10]
     private var exportScale = 1.0
     private var exportFPS = 30
     private var sourceFPS = VideoTimecode.defaultFrameRate
-    private let exportButton = NSButton()
-    private weak var editorContent: NSView?
+    private let exportButton = Kap2ActionButton()
+    private let saveAsButton = Kap2ActionButton()
     private weak var exportToolbar: EditorExportToolbar?
-    private var playbackOverlay: NSStackView?
-    private weak var playbackRow: NSStackView?
+    private var scrubTask: Task<Void, Never>?
     private weak var editorInfo: NSStackView?
-    private let resultView = ExportResultView(frame: .zero)
     private let editorNotice = NSTextField(wrappingLabelWithString: "")
     private let gifEstimate = NSTextField(labelWithString: L10n.text("common.loading"))
     private var estimateTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
     private var activeHistoryExport: UUID?
-    private var lastExportDirectory: URL?
-    private var preferredExportFolder = AppOptions.shared.exportFolder
     private enum Destination: Equatable {
         case disk, clipboard, application, plugin(String)
 
@@ -79,10 +80,12 @@ final class Editor: NSWindowController {
         let destination: Destination
         let editPlugin: String?
     }
-    private var retryRequest: ExportRequest?
     private var selectingDestination = false
     private var source: URL?
+    private var sourceFingerprint: RecordingEntry.Fingerprint?
     private var duration = 0.0
+    private var loadTask: Task<Void, Never>?
+    private var readyActions: [(Editor) -> Void] = []
     private var playbackObserver: Any?
     private var playbackEndObserver: NSObjectProtocol?
 
@@ -109,25 +112,51 @@ final class Editor: NSWindowController {
         loopPlayback.state = AppOptions.shared.loopPlayback ? .on : .off
         loopPlayback.target = self
         loopPlayback.action = #selector(playbackLoopChanged)
-        window.onSpace = { [weak self] in
-            guard let self, self.duration > 0, self.resultView.isHidden,
-                  self.window?.firstResponder !== self.loopPlayback else { return false }
-            self.togglePlayback()
-            return true
-        }
-        window.onEscape = { [weak self] in self?.resultView.handleEscape() == true }
+        window.onShortcut = { [weak self] event in self?.handleShortcut(event) == true }
+        window.onModifiersChanged = { [weak timeline] modifiers in timeline?.refreshPointer(modifiers: modifiers) }
         updatePlaybackButton()
         updateMuteButton()
-        position.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        selection.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        let transportTimeFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        position.font = transportTimeFont
+        selection.font = transportTimeFont
         selection.textColor = .secondaryLabelColor
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let playbackRow = NSStackView(views: [playback, mute, loopPlayback, position, spacer, selection])
-        self.playbackRow = playbackRow
+        let zoomOut = Kap2ActionButton()
+        zoomOut.target = self
+        zoomOut.action = #selector(zoomTimelineOut)
+        updateControl(zoomOut, symbol: "minus.magnifyingglass", title: L10n.text("editor.timeline.zoomOut"))
+        let zoomIn = Kap2ActionButton()
+        zoomIn.target = self
+        zoomIn.action = #selector(zoomTimelineIn)
+        updateControl(zoomIn, symbol: "plus.magnifyingglass", title: L10n.text("editor.timeline.zoomIn"))
+        let fit = Kap2ActionButton(title: L10n.text("editor.timeline.fit"), target: self, action: #selector(fitTimeline))
+        fit.setAccessibilityLabel(L10n.text("editor.timeline.fitHelp"))
+        fit.toolTip = L10n.text("editor.timeline.fitHelp")
+        for button in [zoomOut, zoomIn, fit] { button.controlSize = .small }
+        timeline.onZoomChange = { [weak timeline] in
+            zoomOut.isEnabled = timeline?.canZoomOut == true
+            fit.isEnabled = zoomOut.isEnabled
+            zoomIn.isEnabled = timeline?.canZoomIn == true
+        }
+        timeline.onZoomChange?()
+        let zoomOptions = NSStackView(views: [zoomOut, fit, zoomIn])
+        zoomOptions.spacing = 4
+        zoomOptions.alignment = .centerY
+
+        for button in [playback, mute, loopPlayback] { button.controlSize = .small }
+        let transport = NSStackView(views: [playback, mute, loopPlayback])
+        transport.spacing = 5
+        transport.alignment = .centerY
+
+        let playbackRow = NSStackView(views: [transport, position, makeTrimControls(), spacer, selection, zoomOptions])
         playbackRow.spacing = 10
+        playbackRow.setCustomSpacing(13, after: transport)
+        playbackRow.setCustomSpacing(13, after: selection)
+        playbackRow.setVisibilityPriority(.detachOnlyIfNecessary, for: selection)
+        playbackRow.edgeInsets = NSEdgeInsets(top: 0, left: TimelineProjection.inset,
+                                              bottom: 0, right: TimelineProjection.inset)
         playbackRow.alignment = .centerY
-        playbackRow.isHidden = true
 
         formatPicker.addItems(withTitles: VideoExport.allCases.map(\.title))
         formatPicker.setAccessibilityLabel(L10n.text("export.format"))
@@ -140,16 +169,22 @@ final class Editor: NSWindowController {
         editPluginButton.action = #selector(showEditPlugins)
         updateControl(editPluginButton, symbol: "plus", title: L10n.text("plugins.edit.add"))
         exportButton.title = L10n.text("export.convert")
+        exportButton.toolTip = DesktopShortcut.convert.tooltip(exportButton.title)
         exportButton.bezelStyle = .rounded
         exportButton.keyEquivalent = ""
         exportButton.target = self
         exportButton.action = #selector(saveSelectedFormat)
-        let exportRow = NSStackView(views: [editPluginButton, formatPicker, destinationPicker, exportButton])
+        saveAsButton.target = self
+        saveAsButton.action = #selector(saveSelectedFormatAs)
+        updateControl(saveAsButton, symbol: "square.and.arrow.down", title: L10n.text("common.saveAs"))
+        saveAsButton.toolTip = DesktopShortcut.saveAs.tooltip(L10n.text("common.saveAs"))
+        let exportRow = NSStackView(views: [editPluginButton, formatPicker, destinationPicker, exportButton, saveAsButton])
         exportRow.alignment = .centerY
         exportRow.spacing = 8
         for popup in [formatPicker, destinationPicker, scalePicker] { popup.controlSize = .small }
         editPluginButton.controlSize = .small
         exportButton.controlSize = .small
+        saveAsButton.controlSize = .small
         destinationPicker.widthAnchor.constraint(lessThanOrEqualToConstant: 143).isActive = true
         editorNotice.maximumNumberOfLines = 2
         editorNotice.lineBreakMode = .byTruncatingMiddle
@@ -189,13 +224,13 @@ final class Editor: NSWindowController {
         controls.orientation = .vertical
         controls.alignment = .leading
         controls.appearance = NSAppearance(named: .darkAqua)
-        controls.spacing = 2
-        controls.edgeInsets = NSEdgeInsets(top: 7, left: 10, bottom: 0, right: 10)
+        controls.spacing = 8
+        let timelinePanelInset: CGFloat = 14
+        controls.edgeInsets = NSEdgeInsets(top: 11, left: timelinePanelInset,
+                                           bottom: 8, right: timelinePanelInset)
         controls.wantsLayer = true
-        controls.layer?.cornerRadius = 13
+        controls.layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 1).cgColor
         controls.translatesAutoresizingMaskIntoConstraints = false
-        playbackOverlay = controls
-        preview.addSubview(controls)
 
         let info = Kap2SurfaceStack(views: [gifEstimate, editorNotice])
         info.orientation = .vertical
@@ -208,7 +243,7 @@ final class Editor: NSWindowController {
         editorInfo = info
         preview.addSubview(info)
 
-        let content = NSStackView(views: [preview, toolbar])
+        let content = NSStackView(views: [preview, controls, toolbar])
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 0
@@ -216,20 +251,8 @@ final class Editor: NSWindowController {
         let root = EditorRootView()
         root.onDrop = { [weak self] urls in self?.onImport?(urls) }
         root.addSubview(content)
-        editorContent = content
-        resultView.isHidden = true
-        resultView.translatesAutoresizingMaskIntoConstraints = false
-        resultView.onBack = { [weak self] in self?.backToEditing() }
-        resultView.onCancel = { [weak self] in self?.exportTask?.cancel() }
-        resultView.onRetry = { [weak self] in
-            guard let self, let request = self.retryRequest else { return }
-            self.chooseDestination(request)
-        }
-        root.addSubview(resultView)
         window.contentView = root
         window.installTitleBar(in: root)
-        window.onPreviewHover = { [weak self] in self?.refreshPlaybackOverlay() }
-        let resultInset = EditorWindow.resultInset
         NSLayoutConstraint.activate([
             content.topAnchor.constraint(equalTo: root.topAnchor),
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -238,35 +261,43 @@ final class Editor: NSWindowController {
             preview.widthAnchor.constraint(equalTo: content.widthAnchor),
             preview.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
             toolbar.widthAnchor.constraint(equalTo: content.widthAnchor),
-            toolbar.heightAnchor.constraint(equalToConstant: EditorWindow.toolbarHeight),
-            resultView.topAnchor.constraint(equalTo: window.titleBarBottomAnchor, constant: resultInset),
-            resultView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -resultInset),
-            resultView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: resultInset),
-            resultView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -resultInset)
+            toolbar.heightAnchor.constraint(equalToConstant: EditorWindow.toolbarHeight)
         ])
         NSLayoutConstraint.activate([
-            controls.leadingAnchor.constraint(equalTo: preview.leadingAnchor, constant: 12),
-            controls.trailingAnchor.constraint(equalTo: preview.trailingAnchor, constant: -12),
-            controls.bottomAnchor.constraint(equalTo: preview.bottomAnchor, constant: -4),
-            playbackRow.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -20),
-            timeline.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -20),
-            timeline.heightAnchor.constraint(equalToConstant: 32),
-            info.leadingAnchor.constraint(equalTo: controls.leadingAnchor),
-            info.trailingAnchor.constraint(lessThanOrEqualTo: controls.trailingAnchor),
-            info.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -8),
+            controls.widthAnchor.constraint(equalTo: content.widthAnchor),
+            playbackRow.widthAnchor.constraint(equalTo: controls.widthAnchor, constant: -2 * timelinePanelInset),
+            timeline.widthAnchor.constraint(equalTo: playbackRow.widthAnchor),
+            timeline.heightAnchor.constraint(equalToConstant: EditorTimeline.preferredHeight),
+            info.leadingAnchor.constraint(equalTo: preview.leadingAnchor, constant: 12),
+            info.trailingAnchor.constraint(lessThanOrEqualTo: preview.trailingAnchor, constant: -12),
+            info.bottomAnchor.constraint(equalTo: preview.bottomAnchor, constant: -8),
             gifEstimate.widthAnchor.constraint(lessThanOrEqualToConstant: 340),
             editorNotice.widthAnchor.constraint(lessThanOrEqualToConstant: 340)
         ])
-        timeline.onEdit = { [weak self] part, seconds in self?.editTimeline(part, seconds: seconds) }
-        timeline.onHover = { [weak self] seconds in self?.showHoverFrame(at: seconds) }
-        timeline.onDrag = { [weak self] part, dragging in
-            guard let self else { return }
-            if !dragging && part != .playhead { self.wantsPlayback = true }
-            self.syncPlayback()
-            self.refreshPlaybackOverlay()
+        timeline.onEdit = { [weak self] rangeChanged, playheadMoved in
+            self?.editTimeline(rangeChanged: rangeChanged, playheadMoved: playheadMoved)
         }
-        timeline.onFocusChange = { [weak self] in self?.refreshPlaybackOverlay() }
-        setupHoverPreview(above: controls)
+        timeline.onHover = { [weak self] seconds in self?.showHoverFrame(at: seconds) }
+        timeline.onInteraction = { [weak self] interaction in
+            guard let self else { return }
+            scrubTask?.cancel()
+            scrubTask = nil
+            switch interaction {
+            case .began:
+                syncPlayback()
+            case .seekCompleted:
+                wantsPlayback = false
+                syncPlayback(from: timeline.position)
+            case let .ended(preservingPlayhead):
+                syncPlayback(from: timeline.position, preservingPlayhead: preservingPlayhead)
+            }
+        }
+        timeline.onRangeCommit = { [weak self] in
+            self?.updateTrimControls()
+            self?.scheduleGIFEstimate()
+            self?.persistEdits()
+        }
+        setupHoverPreview()
         reloadDestinations()
         refreshExportActions()
         playbackObserver = player.addPeriodicTimeObserver(
@@ -274,7 +305,9 @@ final class Editor: NSWindowController {
         ) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self, self.duration > 0 else { return }
-                if self.timeline.draggedPart == nil && !self.reachedPlaybackEnd { self.setPosition(time.seconds) }
+                if self.player.rate != 0 && !self.timeline.isDragging && !self.reachedPlaybackEnd {
+                    self.setPosition(time.seconds, follow: true)
+                }
             }
         }
         playbackEndObserver = NotificationCenter.default.addObserver(
@@ -288,8 +321,8 @@ final class Editor: NSWindowController {
                 self.playbackDidEnd()
             }
         }
-        NotificationCenter.default.addObserver(self, selector: #selector(windowClosing(_:)),
-                                               name: NSWindow.willCloseNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowClosing),
+                                               name: NSWindow.willCloseNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowLostFocus),
                                                name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(windowGainedFocus),
@@ -300,32 +333,26 @@ final class Editor: NSWindowController {
                                                name: KapPlugins.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(optionsChanged),
                                                name: AppOptions.changed, object: nil)
+        if let history = timeline.undoManager {
+            // Undo and redo button availability is final after the history group closes.
+            for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+                NotificationCenter.default.addObserver(self, selector: #selector(updateTrimControls),
+                                                       name: name, object: history)
+            }
+        }
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func showRecording(_ url: URL, onReady: (() -> Void)? = nil) {
-        exportToolbar?.closeOptions()
-        persistEdits()
-        do { try library.flush() } catch { library.report(error) }
-        let entry: RecordingEntry
-        do {
-            entry = try library.register(url)
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = L10n.text("editor.openError")
-            alert.informativeText = L10n.describe(error)
-            alert.runModal()
-            return
-        }
-        let opensNewResult = entryID != entry.id || window?.isVisible != true
+    func showRecording(_ entry: RecordingEntry) {
+        let url = URL(fileURLWithPath: entry.path)
+        sourceFingerprint = entry.fingerprint
         restoring = true
         entryID = entry.id
         let saved = library.settings(entry.id)
         let filename = url.lastPathComponent
         if let window = window as? EditorWindow {
-            window.restoreEditingLayout()
-            if opensNewResult { window.placeOnActiveScreen() }
+            window.placeOnActiveScreen()
             let isKapRecording = url.deletingLastPathComponent() == RecordingLibrary.recordingsDirectory
                 && filename.hasPrefix("Kap2-")
             window.setEditorTitle(isKapRecording ? String(filename.dropFirst(5)) : filename)
@@ -333,10 +360,6 @@ final class Editor: NSWindowController {
         estimateTask?.cancel()
         showHoverFrame(at: nil)
         hoverGenerator = nil
-        resultView.clearPreview()
-        resultView.isHidden = true
-        editorContent?.isHidden = false
-        retryRequest = nil
         loopPlayback.state = AppOptions.shared.loopPlayback ? .on : .off
         wantsPlayback = true
         reachedPlaybackEnd = false
@@ -352,17 +375,16 @@ final class Editor: NSWindowController {
         player.pause()
         player.replaceCurrentItem(with: item)
         refreshExportActions()
-        timeline.reset(duration: 0)
+        timeline.load()
         setPosition(0)
         selection.stringValue = L10n.text("common.loading")
         updatePlaybackButton()
         updateMuteButton()
-        NSApp.setActivationPolicy(.regular)
-        showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        present()
 
-        Task {
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            defer { loadTask = nil; readyActions.removeAll() }
             do {
                 let length = try await asset.load(.duration).seconds
                 guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -371,8 +393,9 @@ final class Editor: NSWindowController {
                 }
                 let geometry = try await VideoGeometry.load(track)
                 let nominalFPS = Double((try? await track.load(.nominalFrameRate)) ?? 0)
+                let durationPerFrame = ((try? await track.load(.minFrameDuration)) ?? .invalid).seconds
                 let hasAudio = (try? await asset.loadTracks(withMediaType: .audio).isEmpty) == false
-                guard player.currentItem === item else { return }
+                guard !Task.isCancelled, player.currentItem === item else { return }
                 guard length.isFinite, length > 0 else {
                     selection.stringValue = L10n.text("editor.invalidDuration")
                     return
@@ -382,10 +405,13 @@ final class Editor: NSWindowController {
                 self.hasAudio = hasAudio
                 muteAudio = saved.muteAudio ?? false
                 duration = length
-                timeline.reset(duration: length, start: saved.start, end: saved.end)
+                sourceFPS = entry.frameRate ?? VideoTimecode.nominalRate(nominalFPS)
+                let frameDuration = TimelineSelection.sourceFrameDuration(estimatedRate: nominalFPS,
+                    savedRate: entry.frameRate, minimumDuration: durationPerFrame)
+                timeline.load(asset: asset, duration: length, frameDuration: frameDuration,
+                              frameRate: sourceFPS, start: saved.start, end: saved.end)
                 let format = VideoExport(rawValue: saved.format) ?? .mp4
                 formatPicker.selectItem(at: VideoExport.allCases.firstIndex(of: format) ?? 0)
-                sourceFPS = entry.frameRate ?? VideoTimecode.nominalRate(nominalFPS)
                 exportFPS = boundedFPS(saved.exportFPS ?? (format == .gif ? saved.gifFPS : sourceFPS))
                 let longestSide = max(videoSize.width, videoSize.height)
                 exportScale = boundedScale(saved.exportScale ?? (format == .gif ? min(1, Double(saved.gifSide) / longestSide) : 1))
@@ -411,13 +437,34 @@ final class Editor: NSWindowController {
                 syncPlayback()
                 scheduleGIFEstimate()
                 refreshExportActions()
-                onReady?()
+                readyActions.forEach { $0(self) }
             } catch {
                 if player.currentItem === item {
                     selection.stringValue = L10n.text("editor.loadError")
                 }
             }
         }
+    }
+
+    func present() {
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    func uses(_ entry: RecordingEntry) -> Bool {
+        source?.path == entry.path && sourceFingerprint == entry.fingerprint
+    }
+
+    func closeForChangedSource(_ entry: RecordingEntry) {
+        if sourceFingerprint != entry.fingerprint { restoring = true }
+        close()
+    }
+
+    func whenReady(_ action: @escaping (Editor) -> Void) {
+        if duration > 0 { action(self) }
+        else if loadTask != nil { readyActions.append(action) }
     }
 
     @objc private func libraryIssue() { refreshExportActions() }
@@ -545,7 +592,10 @@ final class Editor: NSWindowController {
         destinationPicker.selectItem(at: destinations.firstIndex { $0.key == key } ?? 0)
     }
 
-    @objc private func destinationChanged() { persistEdits() }
+    @objc private func destinationChanged() {
+        refreshExportActions()
+        persistEdits()
+    }
     @objc private func loopChanged() {
         loopOverride = loopExport.state == .on
         scheduleGIFEstimate()
@@ -554,10 +604,6 @@ final class Editor: NSWindowController {
 
     @objc private func optionsChanged() {
         let options = AppOptions.shared
-        if preferredExportFolder != options.exportFolder {
-            preferredExportFolder = options.exportFolder
-            lastExportDirectory = nil
-        }
         if loopOverride == nil { loopExport.state = options.loopExports ? .on : .off }
         scheduleGIFEstimate()
     }
@@ -615,14 +661,17 @@ final class Editor: NSWindowController {
         persistEdits()
     }
 
-    @objc private func saveSelectedFormat() {
+    @objc private func saveSelectedFormat() { submitExport(saveAs: false) }
+    @objc private func saveSelectedFormatAs() { submitExport(saveAs: true) }
+
+    private func submitExport(saveAs: Bool) {
         guard let source, duration > 0 else { return }
         window?.makeFirstResponder(nil)
         chooseDestination(ExportRequest(source: source, format: selectedFormat,
             range: CMTimeRange(start: time(timeline.start), end: time(timeline.end)),
             size: outputSize, fps: exportFPS, loops: loopExport.state == .on, lossyGIF: AppOptions.shared.lossyGIF,
             muteAudio: muteAudio,
-            destination: selectedDestination, editPlugin: editPlugin))
+            destination: selectedDestination, editPlugin: editPlugin), saveAs: saveAs)
     }
 
     private func refreshExportActions() {
@@ -631,14 +680,16 @@ final class Editor: NSWindowController {
             control.isEnabled = duration > 0
         }
         exportButton.isEnabled = canExport
+        saveAsButton.isHidden = selectedDestination != .disk
+        saveAsButton.isEnabled = canExport && !saveAsButton.isHidden
         loopExport.isHidden = !selectedFormat.isAnimatedImage
         gifEstimate.isHidden = selectedFormat != .gif
-        editorNotice.stringValue = library.lastError ?? (exportTask != nil && resultView.isHidden ? L10n.text("export.finishingPrevious") : "")
+        editorNotice.stringValue = library.lastError ?? (exportTask != nil ? L10n.text("export.finishingPrevious") : "")
         editorNotice.isHidden = editorNotice.stringValue.isEmpty
         editorInfo?.isHidden = gifEstimate.isHidden && editorNotice.isHidden
     }
 
-    private func chooseDestination(_ request: ExportRequest) {
+    private func chooseDestination(_ request: ExportRequest, saveAs: Bool = false) {
         guard let window, let item = player.currentItem, exportTask == nil, !selectingDestination else { return }
         showHoverFrame(at: nil)
         let filename = request.source.deletingPathExtension().lastPathComponent + "-edited." + request.format.fileExtension
@@ -669,13 +720,23 @@ final class Editor: NSWindowController {
             export(request, to: cachedFile)
             return
         }
+        let files = FileManager.default
+        let options = AppOptions.shared
+        let preferred = options.exportFolder
+        if preferred == RecordingLibrary.recordingsDirectory {
+            try? files.createDirectory(at: preferred, withIntermediateDirectories: true)
+        }
+        func isWritableFolder(_ url: URL) -> Bool {
+            (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true && files.isWritableFile(atPath: url.path)
+        }
+        if !saveAs, isWritableFolder(preferred) {
+            export(request, to: preferred.appendingPathComponent(filename), collisions: .number)
+            return
+        }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [request.format.contentType]
         panel.canCreateDirectories = true
-        if preferredExportFolder == RecordingLibrary.recordingsDirectory {
-            try? FileManager.default.createDirectory(at: preferredExportFolder, withIntermediateDirectories: true)
-        }
-        panel.directoryURL = lastExportDirectory ?? preferredExportFolder
+        panel.directoryURL = [options.lastSaveAsFolder, preferred].compactMap { $0 }.first(where: isWritableFolder)
         panel.nameFieldStringValue = filename
         selectingDestination = true
         syncPlayback()
@@ -684,7 +745,7 @@ final class Editor: NSWindowController {
             guard let self else { return }
             self.selectingDestination = false
             if response == .OK, self.player.currentItem === item, let destination = panel.url {
-                self.lastExportDirectory = destination.deletingLastPathComponent()
+                options.lastSaveAsFolder = destination.deletingLastPathComponent()
                 self.export(request, to: destination)
             }
             self.syncPlayback()
@@ -703,36 +764,32 @@ final class Editor: NSWindowController {
         return status
     }
 
-    private func export(_ request: ExportRequest, to destination: URL, application: URL? = nil) {
+    private func export(_ request: ExportRequest, to destination: URL, application: URL? = nil,
+                        collisions: VideoExport.CollisionPolicy = .replace) {
         exportToolbar?.closeOptions()
-        retryRequest = request
         showHoverFrame(at: nil)
-        editorContent?.isHidden = true
-        resultView.isHidden = false
-        resultView.begin(format: request.format, size: request.size.size, filename: destination.lastPathComponent)
-        (window as? EditorWindow)?.fitExportResult(resultView)
-        syncPlayback()
         let historyID = UUID()
         let history = ExportHistory.shared
         activeHistoryExport = historyID
-        history.begin(historyID, source: request.source, output: destination, format: request.format,
-            cancel: { [weak self] in
-                if self?.activeHistoryExport == historyID { self?.exportTask?.cancel() }
-            },
-            retry: { [weak self] in
-                guard let self, exportTask == nil, !selectingDestination else { return }
-                if source?.standardizedFileURL == request.source.standardizedFileURL {
-                    window?.makeKeyAndOrderFront(nil)
-                    chooseDestination(request)
-                } else {
-                    showRecording(request.source) { [weak self] in self?.chooseDestination(request) }
-                }
-            })
+        let result = ExportResultWindow(id: historyID, filename: destination.lastPathComponent,
+                                        format: request.format, size: request.size.size, sourceWindow: window)
+        let cancel: () -> Void = { [weak self] in
+            if self?.activeHistoryExport == historyID { self?.exportTask?.cancel() }
+        }
+        let retry: () -> Void = {
+            Recorder.shared.openOriginal(request.source) { $0.chooseDestination(request, saveAs: collisions == .number) }
+        }
+        let back: () -> Void = { [weak self] in
+            if let self, let window, window.isVisible || window.isMiniaturized { present() }
+            else { Recorder.shared.openOriginal(request.source) }
+        }
+        result.present(back: back, cancel: cancel, retry: retry)
+        history.begin(historyID, source: request.source, output: destination, format: request.format, cancel: cancel, retry: retry)
         let progress: KapPluginHost.Progress = { [weak self] message, fraction in
             guard let self, activeHistoryExport == historyID, exportTask?.isCancelled == false else { return }
             let fraction = fraction.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
             let detail = fraction.map { message + " · " + $0.formatted(.percent.precision(.fractionLength(0))) } ?? message
-            resultView.updateProgress(detail, fraction: fraction)
+            result.updateProgress(detail, fraction: fraction)
             history.progress(historyID, detail: detail)
         }
         let exporting = L10n.text("export.result.exporting", ["format": request.format.title])
@@ -756,7 +813,7 @@ final class Editor: NSWindowController {
                 if !completed, request.destination != .disk { try? FileManager.default.removeItem(at: folder) }
             }
             do {
-                try VideoExport.validateDestination(destination, for: request.source)
+                if collisions != .number { try VideoExport.validateDestination(destination, for: request.source) }
                 if request.destination != .disk {
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                             attributes: [.posixPermissions: 0o700])
@@ -831,38 +888,26 @@ final class Editor: NSWindowController {
                     }
                 }
                 progress(exporting, nil)
+                var published = destination
                 let status = try await Self.completeExport(writing: {
-                    try await request.format.write(source: source, destination: destination, range: range,
-                                                    gifSettings: GIFSettings(lossy: request.lossyGIF),
-                                                    muteAudio: request.muteAudio, size: request.size,
-                                                    fps: request.fps, loops: request.loops, progress: encodingProgress)
+                    published = try await request.format.write(source: source, destination: destination, range: range,
+                            gifSettings: GIFSettings(lossy: request.lossyGIF), muteAudio: request.muteAudio,
+                            size: request.size, fps: request.fps, loops: request.loops, collisions: collisions, progress: encodingProgress)
                 }, delivering: request.destination == .disk ? nil : deliver)
                 completed = true
-                history.finish(historyID, status: .completed, localizedDetail: status)
-                if !resultView.isHidden { resultView.show(destination, format: request.format, status: status?.localized) }
+                history.finish(historyID, status: .completed, localizedDetail: status, output: published)
+                result.show(published, format: request.format, status: status?.localized)
             } catch {
                 let canceled = Task.isCancelled || error is CancellationError
                 history.finish(historyID, status: canceled ? .canceled : .failed,
                                localizedDetail: canceled ? nil : .init("common.verbatim", error: error))
-                if !resultView.isHidden {
-                    resultView.fail(canceled ? L10n.text("export.canceled") : L10n.text("export.failed", ["detail": L10n.describe(error)]))
-                }
+                result.fail(canceled ? L10n.text("export.canceled") : L10n.text("export.failed", ["detail": L10n.describe(error)]))
             }
         }
-    }
-
-    private func backToEditing() {
-        exportTask?.cancel()
-        retryRequest = nil
-        resultView.clearPreview()
-        resultView.isHidden = true
-        editorContent?.isHidden = false
-        (window as? EditorWindow)?.restoreEditingLayout()
         refreshExportActions()
-        syncPlayback()
     }
 
-    private func setupHoverPreview(above controls: NSView) {
+    private func setupHoverPreview() {
         hoverPreview.orientation = .vertical
         hoverPreview.spacing = 4
         hoverPreview.edgeInsets = NSEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
@@ -874,20 +919,14 @@ final class Editor: NSWindowController {
         hoverPreview.addArrangedSubview(hoverTime)
         hoverPreview.isHidden = true
         preview.addSubview(hoverPreview, positioned: .above, relativeTo: nil)
+        let leading = hoverPreview.leadingAnchor.constraint(equalTo: preview.leadingAnchor, constant: 12)
+        hoverLeading = leading
         NSLayoutConstraint.activate([
-            hoverPreview.trailingAnchor.constraint(equalTo: preview.trailingAnchor, constant: -12),
-            hoverPreview.bottomAnchor.constraint(equalTo: controls.topAnchor, constant: -8),
+            leading,
+            hoverPreview.bottomAnchor.constraint(equalTo: preview.bottomAnchor, constant: -8),
             hoverImage.widthAnchor.constraint(equalToConstant: 160),
             hoverImage.heightAnchor.constraint(equalToConstant: 90)
         ])
-    }
-
-    private func refreshPlaybackOverlay() {
-        let expanded = (window as? EditorWindow)?.pointerOverPreview == true
-            || timeline.draggedPart != nil || timeline.hasKeyboardFocus
-        playbackRow?.isHidden = !expanded
-        timeline.showsControls = expanded
-        playbackOverlay?.layer?.backgroundColor = expanded ? NSColor.black.withAlphaComponent(0.73).cgColor : nil
     }
 
     private func showHoverFrame(at seconds: Double?) {
@@ -899,6 +938,8 @@ final class Editor: NSWindowController {
             hoverTask = nil
             return
         }
+        let center = preview.convert(NSPoint(x: timeline.location(of: seconds), y: 0), from: timeline).x
+        hoverLeading?.constant = min(max(12, center - 86), max(12, preview.bounds.width - 184))
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(45))
         hoverTask = Task { [weak self] in
             await previous?.value
@@ -927,10 +968,10 @@ final class Editor: NSWindowController {
     }
 
     @objc private func windowLostFocus() {
+        _ = timeline.cancelDrag()
         (window as? EditorWindow)?.updatePreviewHover(at: nil)
         showHoverFrame(at: nil)
         player.pause()
-        resultView.pause()
         updatePlaybackButton()
     }
 
@@ -939,50 +980,178 @@ final class Editor: NSWindowController {
         syncPlayback()
     }
 
-    @objc private func windowClosing(_ notification: Notification) {
+    @objc private func windowClosing() {
         kap2RestoreMenuBarModeIfIdle()
-        guard (notification.object as? NSWindow) === window else { return }
+        _ = timeline.cancelDrag()
+        scrubTask?.cancel()
+        scrubTask = nil
         exportToolbar?.closeOptions()
         persistEdits()
         do { try library.flush() } catch { library.report(error) }
         estimateTask?.cancel()
+        loadTask?.cancel()
+        timeline.releaseFrames()
         showHoverFrame(at: nil)
         player.pause()
-        resultView.pause()
-        updatePlaybackButton()
+        player.replaceCurrentItem(with: nil)
+        if let playbackObserver { player.removeTimeObserver(playbackObserver) }
+        if let playbackEndObserver { NotificationCenter.default.removeObserver(playbackEndObserver) }
+        playbackObserver = nil
+        playbackEndObserver = nil
+        onClose?()
     }
 
-    private func setPosition(_ seconds: Double) {
+    private func setPosition(_ seconds: Double, follow: Bool = false) {
         guard seconds.isFinite else { return }
-        timeline.position = seconds
-        position.stringValue = timestamp(seconds)
+        timeline.updatePlayback(to: seconds, follow: follow)
+        position.stringValue = timestamp(timeline.position)
     }
 
-    private func editTimeline(_ part: EditorTimeline.Part, seconds: Double) {
-        if part != .playhead {
+    private func editTimeline(rangeChanged: Bool, playheadMoved: Bool) {
+        if rangeChanged {
             updateRange()
-            scheduleGIFEstimate()
-            persistEdits()
+            reachedPlaybackEnd = false
         }
-        setPosition(seconds)
-        seek(to: seconds)
+        if playheadMoved { position.stringValue = timestamp(timeline.position) }
+        if !timeline.isDragging {
+            syncPlayback(from: timeline.position, preservingPlayhead: !playheadMoved)
+            return
+        }
+        guard playheadMoved, scrubTask == nil else { return }
+        scrubTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(24))
+            guard let self, !Task.isCancelled else { return }
+            scrubTask = nil
+            seek(to: playablePreviewTime(timeline.position))
+        }
+    }
+
+    private func playablePreviewTime(_ position: Double) -> Double {
+        if position == timeline.end {
+            return max(timeline.start, position - 1.0 / 60_000)
+        }
+        return min(position, max(0, duration - 1.0 / 60_000))
     }
 
     private func updateRange() {
         selection.stringValue = "\(timestamp(timeline.start)) – \(timestamp(timeline.end))"
-        player.currentItem?.forwardPlaybackEndTime = time(timeline.end)
+    }
+
+    @objc private func zoomTimelineIn() { timeline.zoomIn() }
+    @objc private func zoomTimelineOut() { timeline.zoomOut() }
+    @objc private func fitTimeline() { timeline.fit() }
+
+    private static let trimLeftSVG = """
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+          <rect x="4" y="4.4" width="2.2" height="2.2"></rect>
+          <rect x="8" y="4.4" width="2.2" height="2.2"></rect>
+          <rect x="8" y="8.8" width="2.2" height="2.2"></rect>
+          <rect x="8" y="13" width="2.2" height="2.2"></rect>
+          <rect x="4" y="17.4" width="2.2" height="2.2"></rect>
+          <rect x="8" y="17.4" width="2.2" height="2.2"></rect>
+          <rect x="14" y="4.5" width="6" height="2"></rect>
+          <rect x="14" y="4.5" width="2" height="15"></rect>
+          <rect x="14" y="17.5" width="6" height="2"></rect>
+        </svg>
+        """
+
+    private static let trimRightSVG = """
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+          <rect x="4" y="4.5" width="6" height="2"></rect>
+          <rect x="8" y="4.5" width="2" height="15"></rect>
+          <rect x="4" y="17.5" width="6" height="2"></rect>
+          <rect x="13.8" y="4.4" width="2.2" height="2.2"></rect>
+          <rect x="17.8" y="4.4" width="2.2" height="2.2"></rect>
+          <rect x="13.8" y="8.8" width="2.2" height="2.2"></rect>
+          <rect x="13.8" y="13" width="2.2" height="2.2"></rect>
+          <rect x="13.8" y="17.4" width="2.2" height="2.2"></rect>
+          <rect x="17.8" y="17.4" width="2.2" height="2.2"></rect>
+        </svg>
+        """
+
+    private static func trimImage(from svg: String) -> NSImage? {
+        let image = NSImage(data: Data(svg.utf8))
+        image?.isTemplate = true
+        return image
+    }
+
+    private func makeTrimControls() -> NSStackView {
+        let items: [(Kap2ActionButton, AnyObject, Selector, NSImage?, String)] = [
+            (undoTrim, timeline, #selector(EditorTimeline.undoTrim),
+             NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil), "menu.undo"),
+            (redoTrim, timeline, #selector(EditorTimeline.redoTrim),
+             NSImage(systemSymbolName: "arrow.uturn.forward", accessibilityDescription: nil), "menu.redo"),
+            (trimLeft, self, #selector(trimTimelineLeft), Self.trimImage(from: Self.trimLeftSVG), "editor.timeline.trimLeft"),
+            (trimRight, self, #selector(trimTimelineRight), Self.trimImage(from: Self.trimRightSVG), "editor.timeline.trimRight")
+        ]
+        for (button, target, action, image, label) in items {
+            button.controlSize = .small
+            button.target = target
+            button.action = action
+            updateControl(button, image: image, title: L10n.text(label))
+        }
+        for (button, shortcut) in [(undoTrim, DesktopShortcut.undo), (redoTrim, .redo),
+                                   (trimLeft, .trimLeft), (trimRight, .trimRight)] {
+            if let title = button.toolTip { button.toolTip = shortcut.tooltip(title) }
+        }
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            divider.heightAnchor.constraint(equalToConstant: 12)
+        ])
+        let controls = NSStackView(views: [undoTrim, redoTrim, divider, trimLeft, trimRight])
+        controls.spacing = 5
+        controls.alignment = .centerY
+        return controls
+    }
+
+    @objc private func updateTrimControls() {
+        undoTrim.isEnabled = timeline.canUndoTrim
+        redoTrim.isEnabled = timeline.canRedoTrim
+        trimLeft.isEnabled = player.rate == 0 && timeline.canTrimAtPlayhead(.start)
+        trimRight.isEnabled = player.rate == 0 && timeline.canTrimAtPlayhead(.end)
+    }
+
+    @objc private func trimTimelineLeft() {
+        if player.rate == 0 { timeline.trimAtPlayhead(.start) }
+    }
+
+    @objc private func trimTimelineRight() {
+        if player.rate == 0 { timeline.trimAtPlayhead(.end) }
     }
 
     private func updatePlaybackButton() {
-        updateControl(playback, symbol: player.rate != 0 ? "pause.fill" : "play.fill",
-                      title: player.rate != 0 ? L10n.text("editor.pause") : L10n.text("editor.playSelection"))
+        let title = player.rate != 0 ? L10n.text("editor.pause") : L10n.text("editor.playSelection")
+        updateControl(playback, symbol: player.rate != 0 ? "pause.fill" : "play.fill", title: title)
+        playback.toolTip = DesktopShortcut.space.tooltip(title)
         playback.isEnabled = duration > 0
+        updateTrimControls()
     }
 
     @objc private func togglePlayback() {
         guard duration > 0 else { return }
         wantsPlayback.toggle()
         syncPlayback()
+    }
+
+    private func handleShortcut(_ event: NSEvent) -> Bool {
+        if DesktopShortcut.escape.matches(event) { return !event.isARepeat && timeline.cancelDrag() }
+        let button: NSButton?
+        switch event {
+        case let key where DesktopShortcut.space.matches(key):
+            let focusedControl = window?.firstResponder as? NSControl
+            button = focusedControl == nil || focusedControl === playback ? playback : nil
+        case let key where DesktopShortcut.trimLeft.matches(key): button = trimLeft
+        case let key where DesktopShortcut.trimRight.matches(key): button = trimRight
+        case let key where DesktopShortcut.convert.matches(key): button = exportButton
+        case let key where DesktopShortcut.saveAs.matches(key): button = saveAsButton
+        default: button = nil
+        }
+        guard let button, button.isEnabled else { return false }
+        if !event.isARepeat { button.performClick(nil) }
+        return true
     }
 
     @objc private func playbackLoopChanged() {
@@ -992,7 +1161,7 @@ final class Editor: NSWindowController {
     }
 
     private func playbackDidEnd() {
-        guard duration > 0, timeline.draggedPart == nil else { return }
+        guard duration > 0, !timeline.isDragging else { return }
         reachedPlaybackEnd = true
         if !AppOptions.shared.loopPlayback {
             wantsPlayback = false
@@ -1001,16 +1170,26 @@ final class Editor: NSWindowController {
         syncPlayback()
     }
 
-    private func syncPlayback() {
-        if wantsPlayback, duration > 0, window?.isKeyWindow == true, timeline.draggedPart == nil,
-           resultView.isHidden, !selectingDestination {
-            let current = player.currentTime().seconds
-            if reachedPlaybackEnd || !current.isFinite || current < timeline.start - 0.02 || current >= timeline.end {
-                seek(to: timeline.start)
+    private func syncPlayback(from requestedPosition: Double? = nil, preservingPlayhead: Bool = false) {
+        if let requestedPosition, requestedPosition < timeline.start || requestedPosition >= timeline.end {
+            wantsPlayback = false
+        }
+        if wantsPlayback, duration > 0, window?.isKeyWindow == true, !timeline.isDragging, !selectingDestination {
+            player.currentItem?.forwardPlaybackEndTime = time(timeline.end)
+            if !preservingPlayhead {
+                let current = requestedPosition ?? player.currentTime().seconds
+                if reachedPlaybackEnd || !current.isFinite || current < timeline.start || current >= timeline.end {
+                    seek(to: timeline.start)
+                    setPosition(timeline.start)
+                } else if let requestedPosition {
+                    seek(to: requestedPosition)
+                }
             }
             player.play()
         } else {
             player.pause()
+            player.currentItem?.forwardPlaybackEndTime = .invalid
+            if !preservingPlayhead, let requestedPosition { seek(to: playablePreviewTime(requestedPosition)) }
         }
         updatePlaybackButton()
     }
@@ -1031,7 +1210,11 @@ final class Editor: NSWindowController {
     }
 
     private func updateControl(_ button: NSButton, symbol: String, title: String) {
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        updateControl(button, image: NSImage(systemSymbolName: symbol, accessibilityDescription: title), title: title)
+    }
+
+    private func updateControl(_ button: NSButton, image: NSImage?, title: String) {
+        button.image = image
         button.imagePosition = .imageOnly
         button.setAccessibilityLabel(title)
         button.toolTip = title
@@ -1052,21 +1235,14 @@ final class Editor: NSWindowController {
 }
 
 @MainActor
-private final class EditorWindow: NSWindow {
+private final class EditorWindow: ShortcutWindow {
     static let defaultSize = NSSize(width: 1040, height: 760)
     private static let minimumSize = NSSize(width: 540, height: 520)
     static let toolbarHeight: CGFloat = 48
-    static let resultInset: CGFloat = 16
-
-    var onSpace: (() -> Bool)?
-    var onEscape: (() -> Bool)?
-    var onPreviewHover: (() -> Void)?
+    var onModifiersChanged: ((NSEvent.ModifierFlags) -> Void)?
     private(set) var pointerOverPreview = false
-    private var showingExportResult = false
     private let hoverTitleBar = EditorTitleBar(frame: .zero)
     private var titleBarHeight: NSLayoutConstraint?
-    private var editingLayout: (frame: CGRect, minimumSize: CGSize)?
-    var titleBarBottomAnchor: NSLayoutYAxisAnchor { hoverTitleBar.bottomAnchor }
 
     func configureChrome(title: String) {
         titlebarAppearsTransparent = true
@@ -1115,11 +1291,10 @@ private final class EditorWindow: NSWindow {
         guard hovering != pointerOverPreview else { return }
         pointerOverPreview = hovering
         updateWindowControls()
-        onPreviewHover?()
     }
 
     private func updateWindowControls() {
-        let visible = showingExportResult || pointerOverPreview
+        let visible = pointerOverPreview
         if visible { alignTitleBarWithWindowButtons() }
         hoverTitleBar.isHidden = !visible
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -1140,58 +1315,19 @@ private final class EditorWindow: NSWindow {
         let width = min(Self.defaultSize.width, available.width)
         let height = min(Self.defaultSize.height, available.height)
         minSize = NSSize(width: min(Self.minimumSize.width, width), height: min(Self.minimumSize.height, height))
-        setFrame(NSRect(x: available.midX - width / 2, y: available.midY - height / 2,
+        let offset = CGFloat(NSApp.orderedWindows.filter { $0 is EditorWindow && $0.isVisible }.count % 5) * 22
+        setFrame(NSRect(x: min(available.midX - width / 2 + offset, available.maxX - width),
+                        y: max(available.midY - height / 2 - offset, available.minY),
                         width: width, height: height), display: false)
-    }
-
-    func fitExportResult(_ result: ExportResultView) {
-        showingExportResult = true
-        updateWindowControls()
-        guard editingLayout == nil, !styleMask.contains(.fullScreen),
-              let screen = screen ?? NSScreen.main else { return }
-        let available = screen.visibleFrame.insetBy(dx: 20, dy: 16)
-        let horizontalInsets = 2 * Self.resultInset
-        let verticalInsets = horizontalInsets + (titleBarHeight?.constant ?? 32)
-        guard available.width > horizontalInsets, available.height > verticalInsets else { return }
-        let insets = CGSize(width: horizontalInsets, height: verticalInsets)
-        let size = result.preferredWindowSize(in: available.size, at: screen.backingScaleFactor, insets: insets)
-        let (width, height) = (size.width, size.height)
-        let x = min(max(frame.midX - width / 2, available.minX), available.maxX - width)
-        let y = min(max(frame.midY - height / 2, available.minY), available.maxY - height)
-        editingLayout = (frame, minSize)
-        minSize = CGSize(width: min(width, ExportResultView.minimumSize.width + horizontalInsets),
-                         height: min(height, ExportResultView.minimumSize.height + verticalInsets))
-        setFrame(CGRect(x: x.rounded(), y: y.rounded(), width: width, height: height), display: true)
-    }
-
-    func restoreEditingLayout() {
-        showingExportResult = false
-        updateWindowControls()
-        guard let layout = editingLayout else { return }
-        editingLayout = nil
-        minSize = layout.minimumSize
-        guard !styleMask.contains(.fullScreen) else { return }
-        if NSScreen.screens.contains(where: { $0.frame.intersects(layout.frame) }) {
-            setFrame(layout.frame, display: true)
-        } else {
-            placeOnActiveScreen()
-        }
     }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .otherMouseDown, .scrollWheel:
             updatePreviewHover(at: event.locationInWindow)
+        case .flagsChanged:
+            onModifiersChanged?(event.modifierFlags)
         default: break
-        }
-        if event.type == .keyDown, attachedSheet == nil,
-           event.modifierFlags.intersection([.control, .option, .command, .shift]).isEmpty {
-            let action: (() -> Bool)? = switch Int(event.keyCode) {
-            case kVK_Space: onSpace
-            case kVK_Escape: onEscape
-            default: nil
-            }
-            if let action, event.isARepeat || action() { return }
         }
         super.sendEvent(event)
     }
@@ -1251,7 +1387,7 @@ private final class EditorTitleBar: NSVisualEffectView {
 private final class EditorExportToolbar: Kap2SurfaceStack {
     private let sizeOptions: NSStackView
     private let exportActions: NSStackView
-    private let sizeButton = NSButton()
+    private let sizeButton = Kap2ActionButton()
     private let popover = NSPopover()
     private var compact = false
 
@@ -1320,209 +1456,4 @@ private final class EditorExportToolbar: Kap2SurfaceStack {
 @MainActor
 private final class HoverPreviewStack: Kap2SurfaceStack {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-@MainActor
-private final class EditorTimeline: NSView {
-    enum Part {
-        case start, end, playhead
-    }
-
-    var onEdit: ((Part, Double) -> Void)?
-    var onHover: ((Double?) -> Void)?
-    var onDrag: ((Part, Bool) -> Void)?
-    var onFocusChange: (() -> Void)?
-    var showsControls = false { didSet { if oldValue != showsControls { needsDisplay = true } } }
-    private(set) var hasKeyboardFocus = false
-    private(set) var start = 0.0
-    private(set) var end = 0.0
-    private(set) var draggedPart: Part?
-    var position = 0.0 { didSet { needsDisplay = true } }
-    private var duration = 0.0
-    private var tracking: NSTrackingArea?
-    private var dragOffset = 0.0
-    private let inset = 10.0
-    private var accent: NSColor {
-        effectiveAppearance.kap2IsDark
-            ? NSColor(calibratedRed: 0.74, green: 0.66, blue: 1, alpha: 1)
-            : NSColor(calibratedRed: 0.43, green: 0.31, blue: 0.86, alpha: 1)
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-
-    override var acceptsFirstResponder: Bool { duration > 0 }
-
-    func reset(duration: Double, start proposedStart: Double = 0, end proposedEnd: Double? = nil) {
-        self.duration = duration
-        let minimum = min(duration, 0.05)
-        start = proposedStart.isFinite ? min(max(0, proposedStart), max(0, duration - minimum)) : 0
-        let requestedEnd = proposedEnd ?? duration
-        end = requestedEnd.isFinite ? min(duration, max(start + minimum, requestedEnd)) : duration
-        position = start
-        draggedPart = nil
-        setAccessibilityElement(true)
-        setAccessibilityRole(.slider)
-        setAccessibilityLabel(L10n.text("editor.trimTimeline"))
-        setAccessibilityHelp(L10n.text("editor.trimHelp"))
-    }
-
-    override func accessibilityValue() -> Any? { position }
-    override func accessibilityPerformIncrement() -> Bool { move(.playhead, direction: 1) }
-    override func accessibilityPerformDecrement() -> Bool { move(.playhead, direction: -1) }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let middle = bounds.midY
-        let height: CGFloat = showsControls ? 12 : 4
-        let track = CGRect(x: inset, y: middle - height / 2, width: trackWidth, height: height)
-        NSColor.white.withAlphaComponent(0.32).setFill()
-        NSBezierPath(roundedRect: track, xRadius: height / 2, yRadius: height / 2).fill()
-        guard duration > 0 else { return }
-
-        if !showsControls {
-            let played = CGRect(x: x(start), y: track.minY, width: max(0, x(min(position, end)) - x(start)), height: height)
-            accent.setFill()
-            NSBezierPath(roundedRect: played, xRadius: 2, yRadius: 2).fill()
-            return
-        }
-
-        let selection = CGRect(x: x(start), y: track.minY, width: x(end) - x(start), height: height)
-        accent.withAlphaComponent(0.30).setFill()
-        NSBezierPath(roundedRect: selection, xRadius: 6, yRadius: 6).fill()
-
-        NSColor.labelColor.setFill()
-        let cursor = CGRect(x: x(position) - 1, y: middle - 12, width: 2, height: 24)
-        NSBezierPath(roundedRect: cursor, xRadius: 1, yRadius: 1).fill()
-        // Draw the handles over the playhead so both range endpoints stay visible.
-        for center in [x(start), x(end)] {
-            let handle = CGRect(x: center - 5, y: middle - 10, width: 10, height: 20)
-            accent.setFill()
-            NSBezierPath(roundedRect: handle, xRadius: 4, yRadius: 4).fill()
-            (effectiveAppearance.kap2IsDark ? NSColor.black : .white).withAlphaComponent(0.85).setFill()
-            NSBezierPath(roundedRect: CGRect(x: center - 0.75, y: middle - 4, width: 1.5, height: 8),
-                         xRadius: 0.75, yRadius: 0.75).fill()
-        }
-        if window?.firstResponder === self {
-            accent.withAlphaComponent(0.8).setStroke()
-            NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8).stroke()
-        }
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        hasKeyboardFocus = true
-        onFocusChange?()
-        needsDisplay = true
-        return true
-    }
-
-    override func resignFirstResponder() -> Bool {
-        hasKeyboardFocus = false
-        onFocusChange?()
-        needsDisplay = true
-        return true
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited, .enabledDuringMouseDrag],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-
-    override func mouseMoved(with event: NSEvent) {
-        guard duration > 0, draggedPart == nil else { return }
-        onHover?(seconds(at: localX(event)))
-    }
-
-    override func mouseExited(with event: NSEvent) { onHover?(nil) }
-
-    override func mouseDown(with event: NSEvent) {
-        guard duration > 0 else { return }
-        window?.makeFirstResponder(self)
-        onHover?(nil)
-        let point = localX(event)
-        let startDistance = abs(point - x(start))
-        let endDistance = abs(point - x(end))
-        if min(startDistance, endDistance) <= 7 {
-            if startDistance == endDistance {
-                draggedPart = point < x(start) ? .start : .end
-            } else {
-                draggedPart = startDistance < endDistance ? .start : .end
-            }
-            dragOffset = point - x(draggedPart == .start ? start : end)
-        } else {
-            draggedPart = .playhead
-            dragOffset = 0
-        }
-        if let draggedPart {
-            onDrag?(draggedPart, true)
-        }
-        if draggedPart == .playhead {
-            edit(.playhead, to: seconds(at: point))
-        }
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let draggedPart else { return }
-        edit(draggedPart, to: seconds(at: localX(event) - dragOffset))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let part = draggedPart
-        draggedPart = nil
-        if let part { onDrag?(part, false) }
-        if bounds.contains(convert(event.locationInWindow, from: nil)) {
-            mouseMoved(with: event)
-        }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        guard let key = event.charactersIgnoringModifiers,
-              key == "\u{f702}" || key == "\u{f703}" else {
-            super.keyDown(with: event)
-            return
-        }
-        let part: Part = event.modifierFlags.contains(.option) ? .start
-            : event.modifierFlags.contains(.shift) ? .end : .playhead
-        _ = move(part, direction: key == "\u{f702}" ? -1 : 1)
-    }
-
-    private var trackWidth: CGFloat { max(1, bounds.width - 2 * inset) }
-    private func x(_ seconds: Double) -> CGFloat { inset + trackWidth * min(1, max(0, seconds / duration)) }
-    private func seconds(at x: CGFloat) -> Double { duration * min(1, max(0, (x - inset) / trackWidth)) }
-    private func localX(_ event: NSEvent) -> CGFloat { convert(event.locationInWindow, from: nil).x }
-
-    private func move(_ part: Part, direction: Double) -> Bool {
-        guard duration > 0 else { return false }
-        let value: Double
-        switch part {
-        case .start: value = start
-        case .end: value = end
-        case .playhead: value = position
-        }
-        onHover?(nil)
-        edit(part, to: min(duration, max(0, value + direction * min(0.1, duration / 20))))
-        return true
-    }
-
-    private func edit(_ part: Part, to seconds: Double) {
-        let minimum = min(duration, 0.05)
-        switch part {
-        case .start:
-            start = min(seconds, max(0, end - minimum))
-            position = start
-        case .end:
-            end = max(seconds, min(duration, start + minimum))
-            position = end
-        case .playhead:
-            position = max(start, min(end, seconds))
-        }
-        onEdit?(part, position)
-    }
 }

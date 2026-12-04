@@ -20,11 +20,12 @@ final class ExportResultView: NSView {
     private let status = NSTextField(labelWithString: "")
     private let fileSize = NSTextField(labelWithString: "")
     private let actions = NSStackView()
-    private let cancel = NSButton()
-    private let retry = NSButton()
+    private let cancel = Kap2ActionButton()
+    private let retry = Kap2ActionButton()
     private var url: URL?
     private var previewTask: Task<Void, Never>?
     private var outputPixels = CGSize.zero
+    private var animatedImage = false
 
     var onBack: (() -> Void)?
     var onCancel: (() -> Void)?
@@ -32,13 +33,15 @@ final class ExportResultView: NSView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        let back = NSButton(title: L10n.text("export.backToEditing"), target: self, action: #selector(goBack))
+        let back = Kap2ActionButton(title: L10n.text("export.backToEditing"), target: self, action: #selector(goBack))
+        back.toolTip = DesktopShortcut.escape.tooltip(back.title)
         back.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)
         back.imagePosition = .imageLeading
         back.bezelStyle = .rounded
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         cancel.title = L10n.text("export.cancel")
+        cancel.toolTip = DesktopShortcut.escape.tooltip(cancel.title)
         cancel.target = self
         cancel.action = #selector(cancelExport)
         retry.title = L10n.text("common.retry")
@@ -46,8 +49,6 @@ final class ExportResultView: NSView {
         retry.action = #selector(retryExport)
         previewArea.addSubview(media)
         media.wantsLayer = true
-        media.appearance = NSAppearance(named: .darkAqua)
-        media.layer?.backgroundColor = NSColor.black.cgColor
         media.layer?.cornerRadius = 14
         media.layer?.masksToBounds = true
         video.controlsStyle = .inline
@@ -105,10 +106,12 @@ final class ExportResultView: NSView {
         metadata.distribution = .fill
         metadata.alignment = .centerY
         metadata.spacing = 12
-        for (title, action) in [(L10n.text("common.copyFile"), #selector(copyFile)), (L10n.text("common.open"), #selector(openFile)),
-                                (L10n.text("common.revealInFinder"), #selector(revealFile))] {
-            let button = NSButton(title: title, target: self, action: action)
+        for (title, action, shortcut) in [(L10n.text("common.copyFile"), #selector(copyFile), DesktopShortcut.copy),
+                                         (L10n.text("common.open"), #selector(openFile), .accept),
+                                         (L10n.text("common.revealInFinder"), #selector(revealFile), nil)] as [(String, Selector, DesktopShortcut?)] {
+            let button = Kap2ActionButton(title: title, target: self, action: action)
             button.bezelStyle = .rounded
+            button.toolTip = shortcut?.tooltip(title)
             actions.addArrangedSubview(button)
         }
         actions.spacing = 8
@@ -208,8 +211,10 @@ final class ExportResultView: NSView {
         media.isHidden = false
         needsLayout = true
         actions.isHidden = false
+        animatedImage = format.isAnimatedImage
         if format.isAnimatedImage {
             image.image = NSImage(contentsOf: url)
+            image.animates = true
             image.isHidden = false
         } else {
             let asset = AVURLAsset(url: url)
@@ -235,11 +240,33 @@ final class ExportResultView: NSView {
 
     func pause() { video.player?.pause() }
 
-    func handleEscape() -> Bool {
-        guard !isHidden else { return false }
-        if cancel.isHidden { goBack() }
-        else if cancel.isEnabled { cancelExport() }
+    func handleShortcut(_ event: NSEvent) -> Bool {
+        if DesktopShortcut.escape.matches(event) {
+            if event.isARepeat { return true }
+            if cancel.isHidden { goBack() }
+            else if cancel.isEnabled { cancelExport() }
+            return true
+        }
+        let command: (() -> Void)?
+        if DesktopShortcut.copy.matches(event), url != nil { command = copyFile }
+        else if DesktopShortcut.accept.matches(event), url != nil { command = openFile }
+        else if DesktopShortcut.space.matches(event), !(window?.firstResponder is NSControl) {
+            if let player = video.player { command = { self.togglePlayback(player) } }
+            else if animatedImage, image.image != nil { command = { self.image.animates.toggle() } }
+            else { command = nil }
+        } else { command = nil }
+        guard let command else { return false }
+        if !event.isARepeat { command() }
         return true
+    }
+
+    private func togglePlayback(_ player: AVPlayer) {
+        if player.rate != 0 { player.pause(); return }
+        if let duration = player.currentItem?.duration.seconds, duration.isFinite,
+           player.currentTime().seconds >= duration - 1.0 / 60_000 {
+            player.seek(to: .zero)
+        }
+        player.play()
     }
 
     func clearPreview() {
@@ -253,6 +280,7 @@ final class ExportResultView: NSView {
         video.isHidden = true
         image.image = nil
         image.isHidden = true
+        animatedImage = false
         actions.isHidden = true
         fileSize.isHidden = true
         url = nil
