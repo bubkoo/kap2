@@ -34,7 +34,7 @@ final class AgentExports {
             defer { tasks[id] = nil }
             do {
                 let range = try await Self.range(for: source, options: options)
-                try await format.write(source: source, destination: file, range: range, replaceExisting: false)
+                try await format.write(source: source, destination: file, range: range, collisions: .fail)
                 history.finish(id, status: .completed)
             } catch is CancellationError {
                 history.finish(id, status: .canceled)

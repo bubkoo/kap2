@@ -21,6 +21,8 @@ struct ExportSize: Sendable {
 enum VideoExport: String, CaseIterable, Codable, Sendable {
     case mp4, hevc, av1, webm, gif, apng
 
+    enum CollisionPolicy: Sendable { case replace, fail, number }
+
     enum ProgressUpdate: Equatable, Sendable {
         case encoding(Double)
         case finishing
@@ -61,10 +63,11 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    @discardableResult
     func write(source: URL, destination: URL, range: CMTimeRange, gifSettings: GIFSettings = GIFSettings(),
                crop: CGRect? = nil, muteAudio: Bool = false, size: ExportSize? = nil, fps: Int? = nil,
-               loops: Bool? = nil, replaceExisting: Bool = true, progress: ProgressHandler? = nil) async throws {
-        try Self.validateDestination(destination, for: source)
+               loops: Bool? = nil, collisions: CollisionPolicy = .replace, progress: ProgressHandler? = nil) async throws -> URL {
+        if collisions != .number { try Self.validateDestination(destination, for: source) }
         let files = FileManager.default
         let staging = destination.deletingLastPathComponent()
             .appendingPathComponent(".Kap2-export-\(UUID().uuidString)", isDirectory: true)
@@ -110,12 +113,24 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
         }
 
         try Task.checkCancellation()
-        // Stage on the destination volume and atomically publish after encoding.
-        let published = replaceExisting
-            ? rename(output.path, destination.path)
-            : renamex_np(output.path, destination.path, UInt32(RENAME_EXCL))
-        guard published == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        return try Self.publish(output, to: destination, collisions: collisions)
+    }
+
+    private static func publish(_ output: URL, to destination: URL, collisions: CollisionPolicy) throws -> URL {
+        let folder = destination.deletingLastPathComponent()
+        let stem = destination.deletingPathExtension().lastPathComponent
+        var candidate = destination
+        var suffix = 1
+        while true {
+            // Claim the name only at publication so other exports cannot overwrite it.
+            let result = collisions == .replace ? rename(output.path, candidate.path)
+                : renamex_np(output.path, candidate.path, UInt32(RENAME_EXCL))
+            if result == 0 { return candidate }
+            let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+            guard collisions == .number, code == .EEXIST else { throw POSIXError(code) }
+            try Task.checkCancellation()
+            suffix += 1
+            candidate = folder.appendingPathComponent("\(stem) \(suffix)").appendingPathExtension(destination.pathExtension)
         }
     }
 

@@ -83,7 +83,7 @@ func kap2Reopen(_ hasVisibleWindows: Bool) {
     // A background launch can also send a reopen event.
     guard NSApp.isActive else { return }
     let recorder = Recorder.shared
-    if !recorder.reopenEditor(), !hasVisibleWindows {
+    if !recorder.reopenMinimizedWindow(), !hasVisibleWindows {
         recorder.chooseRegion()
     }
 }
@@ -108,11 +108,7 @@ final class Recorder {
 
     var requestExit: (() -> Void)?
 
-    private lazy var editor: Editor = {
-        let editor = Editor()
-        editor.onImport = { [weak self] urls in self?.importRecordings(urls) }
-        return editor
-    }()
+    private var editors: [UUID: Editor] = [:]
     private lazy var history = LibraryWindow { [weak self] url in self?.openOriginal(url) }
     let recordings = RecordingService()
     private var recovery: RecordingRecovery { recordings.recovery }
@@ -122,7 +118,7 @@ final class Recorder {
             preparation == nil && !quitWhenSaved
     }
     private lazy var recoveryWindow = RecoveryWindow(recovery: recovery,
-        onOpen: { [weak self] url in self?.editor.showRecording(url) },
+        onOpen: { [weak self] url in self?.openOriginal(url) },
         onStop: { [weak self] in self?.stop() },
         onQuit: { [weak self] in self?.quitForRecovery() })
     private var recoveryInitialized = false
@@ -374,7 +370,7 @@ final class Recorder {
             if quitWhenSaved { quit() }
             else {
                 publishState()
-                if recovery.records[id]?.automation == nil { editor.showRecording(url) }
+                if recovery.records[id]?.automation == nil { openOriginal(url) }
             }
         case .failed(let id, let capture):
             quitWhenSaved = false
@@ -427,14 +423,34 @@ final class Recorder {
     func showHistory() { history.present() }
     func importRecordings(_ urls: [URL]) { history.importFiles(urls) }
     func chooseVideo() { history.chooseFiles() }
-    func openOriginal(_ url: URL) {
+    func openOriginal(_ url: URL, onReady: ((Editor) -> Void)? = nil) {
         dismissPicker()
-        editor.showRecording(url)
+        do {
+            let entry = try RecordingLibrary.shared.register(url)
+            if let editor = editors[entry.id] {
+                if editor.uses(entry) {
+                    editor.present()
+                    if let onReady { editor.whenReady(onReady) }
+                    return
+                }
+                editor.closeForChangedSource(entry)
+            }
+            let id = entry.id
+            let editor = Editor()
+            editor.onImport = { [weak self] urls in self?.importRecordings(urls) }
+            editor.onClose = { [weak self] in self?.editors.removeValue(forKey: id) }
+            editors[id] = editor
+            editor.showRecording(entry)
+            if let onReady { editor.whenReady(onReady) }
+        } catch {
+            showAlert(L10n.text("editor.openError"), detail: L10n.describe(error))
+        }
     }
 
-    func reopenEditor() -> Bool {
-        guard NSApp.activationPolicy() == .regular, let window = editor.window,
-              window.isMiniaturized else { return false }
+    func reopenMinimizedWindow() -> Bool {
+        guard NSApp.activationPolicy() == .regular,
+              !NSApp.orderedWindows.contains(where: { $0.canBecomeMain && $0.isVisible }),
+              let window = NSApp.windows.first(where: \.isMiniaturized) else { return false }
         window.deminiaturize(nil)
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)

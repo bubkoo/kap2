@@ -79,7 +79,7 @@ struct VerifyExport {
         }
         conversion.cancel()
         do {
-            try await conversion.value
+            _ = try await conversion.value
             fatalError("A canceled conversion completed")
         } catch is CancellationError {}
 
@@ -91,15 +91,27 @@ struct VerifyExport {
 
         let exclusive = directory.appending(path: "existing.mp4")
         try previous.write(to: exclusive)
+        let firstSecond = CMTimeRange(start: .zero, duration: min(duration, CMTime(value: 1, timescale: 1)))
         do {
-            let firstSecond = CMTimeRange(start: .zero, duration: min(duration, CMTime(value: 1, timescale: 1)))
             try await VideoExport.mp4.write(source: source, destination: exclusive, range: firstSecond,
-                                            replaceExisting: false)
+                                            collisions: .fail)
             fatalError("An exclusive export replaced an existing file")
         } catch let error as POSIXError where error.code == .EEXIST {}
         let retained = try Data(contentsOf: exclusive)
         precondition(retained == previous)
         print("PASS exclusive export preserved the existing destination")
+
+        async let first = VideoExport.mp4.write(source: source, destination: exclusive, range: firstSecond, collisions: .number)
+        async let second = VideoExport.mp4.write(source: source, destination: exclusive, range: firstSecond, collisions: .number)
+        let numbered = try await [first, second]
+        precondition(Set(numbered.map(\.lastPathComponent)) == ["existing 2.mp4", "existing 3.mp4"])
+        for url in numbered {
+            let seconds = try await AVURLAsset(url: url).load(.duration).seconds
+            precondition(abs(seconds - firstSecond.duration.seconds) < 0.1)
+        }
+        let original = try Data(contentsOf: exclusive)
+        precondition(original == previous)
+        print("PASS concurrent quick saves published distinct numbered MP4 files and preserved the original")
     }
 
     @MainActor
