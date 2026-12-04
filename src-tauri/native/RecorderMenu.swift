@@ -280,6 +280,14 @@ final class RecorderMenu: NSObject, NSMenuDelegate {
         let exportHistory = item(L10n.text("history.export.title"), .exportHistory)
         exportHistory.isEnabled = ExportHistory.shared.hasVisibleEntries
         menu.addItem(exportHistory)
+        Task { [weak recordingHistory] in
+            let available = await RecordingLibrary.shared.refreshHistoryAvailability()
+            recordingHistory?.isEnabled = available
+        }
+        Task { [weak exportHistory] in
+            let available = await ExportHistory.shared.refreshHistoryAvailability()
+            exportHistory?.isEnabled = available
+        }
         let recovery = item(L10n.text("recovery.title"), .recovery)
         recovery.isEnabled = Recorder.shared.recordings.recovery.hasRecoverableRecordings
         menu.addItem(recovery)

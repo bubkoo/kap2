@@ -10,7 +10,7 @@ final class RecoveryWindow: NSWindowController {
     private let list = NSStackView()
     private let scroll = NSScrollView()
     private let footer = NSTextField(wrappingLabelWithString: "")
-    private let quit = NSButton()
+    private let quit = Kap2ActionButton()
     private var localIssue: String?
     private static let actionWidth: CGFloat = 120
 
@@ -51,7 +51,7 @@ final class RecoveryWindow: NSWindowController {
         quit.title = L10n.text("recovery.quit")
         quit.target = self
         quit.action = #selector(quitLater)
-        let folder = NSButton(title: L10n.text("recovery.openFolder"), target: self, action: #selector(openRoot))
+        let folder = Kap2ActionButton(title: L10n.text("recovery.openFolder"), target: self, action: #selector(openRoot))
         let actions = NSStackView(views: [folder, NSView(), quit])
         actions.spacing = 10
         let content = NSStackView(views: [header, scroll, footer, actions])
@@ -132,7 +132,7 @@ final class RecoveryWindow: NSWindowController {
     }
 
     private func button(_ title: String, _ id: UUID, _ action: Selector) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
+        let button = Kap2ActionButton(title: title, target: self, action: action)
         button.identifier = NSUserInterfaceItemIdentifier(id.uuidString)
         button.widthAnchor.constraint(equalToConstant: Self.actionWidth).isActive = true
         return button
@@ -206,7 +206,17 @@ final class RecoveryWindow: NSWindowController {
             actions.orientation = .vertical
             actions.alignment = .leading
             actions.spacing = 6
-            let row = Kap2SurfaceStack(frame: .zero)
+            let row = HistoryRow(record.id)
+            row.setAccessibilityLabel(name.stringValue)
+            if record.output != nil {
+                primary.toolTip = DesktopShortcut.accept.tooltip(primary.title)
+                row.onShortcut = { [weak self] event in
+                    guard DesktopShortcut.accept.matches(event), let self,
+                          let url = recovery.records[record.id]?.output?.url else { return false }
+                    onOpen(url)
+                    return true
+                }
+            }
             row.orientation = .horizontal
             row.spacing = 14
             row.alignment = .top
@@ -226,6 +236,7 @@ final class RecoveryWindow: NSWindowController {
                 stateLabel.widthAnchor.constraint(equalTo: labels.widthAnchor)
             ])
         }
+        (window as? HistoryNavigationWindow)?.updateRows(from: list)
         footer.stringValue = ([localIssue].compactMap { $0 } + recovery.loadIssues).joined(separator: "\n")
         footer.isHidden = footer.stringValue.isEmpty
         quit.isHidden = recovery.activeCaptureID == nil && !recovery.isSaving

@@ -85,8 +85,8 @@ func setCenteredWindowTitle(_ title: String, on window: NSWindow) {
 }
 
 @MainActor
-func makeHistoryWindow(_ title: String) -> NSWindow {
-    let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 560),
+func makeHistoryWindow(_ title: String) -> HistoryNavigationWindow {
+    let window = HistoryNavigationWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 560),
         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     setCenteredWindowTitle(title, on: window)
     window.minSize = NSSize(width: 600, height: 400)
