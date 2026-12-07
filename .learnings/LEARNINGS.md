@@ -79,7 +79,7 @@ When changing export task handling, simulate cancellation at each destination's 
 ### Metadata
 
 - Source: investigation
-- Related Files: [Editor](../src-tauri/native/Editor.swift), [export completion tests](../src-tauri/tests/ExportCompletionTests.swift)
+- Related Files: [ExportService](../src-tauri/native/Export/ExportService.swift), [export completion tests](../src-tauri/tests/ExportServiceTests.swift)
 - Pattern-Key: kap2-export-publication-cancellation
 
 ### Context Maintenance
@@ -89,11 +89,11 @@ When changing export task handling, simulate cancellation at each destination's 
 - Revalidation: Rerun both regressions after changing the writer, delivery, or export job state
 - Validation: verified
 - Last-Validated: 2026-12-03
-- Evidence: [ExportCompletionTests.swift](../src-tauri/tests/ExportCompletionTests.swift)
+- Evidence: [ExportServiceTests.swift](../src-tauri/tests/ExportServiceTests.swift)
 
 ### Resolution
 
-The editor preserves the successful disk result after publication and still checks cancellation across share delivery.
+ExportService preserves the successful disk result after publication and checks cancellation across share delivery.
 
 ## [LRN-20261203-004] knowledge_gap
 
@@ -117,7 +117,7 @@ Compare designated requirements using codesign -d -r-. To keep the installed gra
 ### Metadata
 
 - Source: investigation
-- Related Files: [macOS workflow](../.github/workflows/macos.yml), [permission preflight](../src-tauri/native/PermissionHelpPanel.swift)
+- Related Files: [macOS workflow](../.github/workflows/macos.yml), [permission preflight](../src-tauri/native/Recording/PermissionHelpPanel.swift)
 - Pattern-Key: kap2-adhoc-parallel-screen-permission
 
 ### Context Maintenance
@@ -127,7 +127,7 @@ Compare designated requirements using codesign -d -r-. To keep the installed gra
 - Revalidation: Check the next test bundle after re-signing or changing its identity
 - Validation: verified
 - Last-Validated: 2026-12-03
-- Evidence: [permission preflight](../src-tauri/native/PermissionHelpPanel.swift)
+- Evidence: [permission preflight](../src-tauri/native/Recording/PermissionHelpPanel.swift)
 
 ### Resolution
 
@@ -155,7 +155,7 @@ Test startup with one decoded frame and a readiness check that initially fails. 
 ### Metadata
 
 - Source: investigation
-- Related Files: [screen writer](../src-tauri/native/ScreenRecordingWriter.swift), [native regression](../src-tauri/tests/ScreenRecordingWriterTests.swift)
+- Related Files: [screen writer](../src-tauri/native/Recording/ScreenRecordingWriter.swift), [native regression](../src-tauri/tests/ScreenRecordingWriterTests.swift)
 - Pattern-Key: kap2-static-capture-first-frame
 
 ### Context Maintenance
@@ -193,7 +193,7 @@ Convert the usable AppKit screen rectangle to Quartz coordinates before clipping
 ### Metadata
 
 - Source: investigation
-- Related Files: [recording selection](../src-tauri/native/RegionPicker.swift), [geometry tests](../src-tauri/tests/RecordingSelectionOverlayTests.swift)
+- Related Files: [recording selection](../src-tauri/native/Recording/RegionPicker.swift), [geometry tests](../src-tauri/tests/RecordingSelectionOverlayTests.swift)
 - Pattern-Key: kap2-stop-panel-visible-screen
 
 ### Context Maintenance
@@ -231,7 +231,7 @@ Cancel a pending restore when the user changes mode, opens the window chooser or
 ### Metadata
 
 - Source: investigation
-- Related Files: [recorder](../src-tauri/native/Recorder.swift), [region picker](../src-tauri/native/RegionPicker.swift)
+- Related Files: [recorder](../src-tauri/native/Recording/Recorder.swift), [region picker](../src-tauri/native/Recording/RegionPicker.swift)
 - Pattern-Key: kap2-deferred-window-picker-restore
 
 ### Context Maintenance
@@ -269,7 +269,7 @@ Run the desktop window regressions with a unique temporary bundle identity, a sy
 ### Metadata
 
 - Source: investigation
-- Related Files: [window flow verifier](../scripts/verify-window-flow.swift), [recorder](../src-tauri/native/Recorder.swift)
+- Related Files: [window flow verifier](../scripts/verify-window-flow.swift), [recorder](../src-tauri/native/Recording/Recorder.swift)
 - Pattern-Key: kap2-launch-services-window-regression
 
 ### Context Maintenance
@@ -307,7 +307,7 @@ Keep the capture target bound to the window ID and application process. When rep
 ### Metadata
 
 - Source: investigation
-- Related Files: [capture target](../src-tauri/native/CaptureTarget.swift), [window picker](../src-tauri/native/WindowPicker.swift), [screen writer](../src-tauri/native/ScreenRecordingWriter.swift)
+- Related Files: [capture target](../src-tauri/native/Recording/CaptureTarget.swift), [window picker](../src-tauri/native/Recording/WindowPicker.swift), [screen writer](../src-tauri/native/Recording/ScreenRecordingWriter.swift)
 - Pattern-Key: kap2-window-preview-and-capture-evidence
 
 ### Context Maintenance
@@ -343,7 +343,7 @@ Check the live QA bundle ID and fixture window before sending UI actions. Use a 
 ### Metadata
 
 - Source: investigation
-- Related Files: [editor](../src-tauri/native/Editor.swift), [export history](../src-tauri/native/ExportHistory.swift)
+- Related Files: [editor](../src-tauri/native/Editing/Editor.swift), [export history](../src-tauri/native/History/ExportHistory.swift)
 - Pattern-Key: kap2-packaged-export-handoff-isolation
 
 ### Context Maintenance
@@ -379,7 +379,7 @@ Verify the packaged result with tall and small synthetic media. Measure the wind
 ### Metadata
 
 - Source: investigation
-- Related Files: [result view](../src-tauri/native/ExportResultView.swift), [editor](../src-tauri/native/Editor.swift), [layout tests](../src-tauri/tests/ExportResultLayoutTests.swift)
+- Related Files: [result view](../src-tauri/native/Export/ExportResultView.swift), [editor](../src-tauri/native/Editing/Editor.swift), [layout tests](../src-tauri/tests/ExportResultLayoutTests.swift)
 - Pattern-Key: kap2-result-viewport-sizing
 
 ### Context Maintenance
@@ -411,7 +411,7 @@ Wait for the editor to enter the minimized state, then send a real Launch Servic
 ### Metadata
 
 - Source: investigation
-- Related Files: [desktop regression](../scripts/verify-window-flow.swift), [reopen handler](../src-tauri/native/Recorder.swift)
+- Related Files: [desktop regression](../scripts/verify-window-flow.swift), [reopen handler](../src-tauri/native/Desktop/WindowPresentation.swift)
 - Pattern-Key: kap2-minimized-editor-reopen-regression
 
 ### Context Maintenance
@@ -443,7 +443,7 @@ Include a trim near the end of a single-keyframe video when testing exact video 
 ### Metadata
 
 - Source: investigation
-- Related Files: [GIF export](../src-tauri/native/VideoExport.swift), [media regression](../scripts/verify-export.swift)
+- Related Files: [GIF export](../src-tauri/native/Export/VideoExport.swift), [media regression](../scripts/verify-export.swift)
 - Pattern-Key: kap2-gif-sequential-reading
 
 ### Context Maintenance
@@ -507,7 +507,7 @@ Filter Quartz window metadata by the running test app's PID and match the Stop R
 ### Metadata
 
 - Source: packaged app acceptance
-- Related Files: [region picker](../src-tauri/native/RegionPicker.swift), [upstream validation](../docs/upstream-validation.md)
+- Related Files: [region picker](../src-tauri/native/Recording/RegionPicker.swift), [upstream validation](../docs/upstream-validation.md)
 - Pattern-Key: kap2-packaged-stop-panel-retina-verification
 
 ### Context Maintenance
@@ -538,7 +538,7 @@ Decode the saved file at the original frame timestamps. Compare pixels at the se
 ### Metadata
 
 - Source: packaged app acceptance
-- Related Files: [upstream validation](../docs/upstream-validation.md), [region picker](../src-tauri/native/RegionPicker.swift)
+- Related Files: [upstream validation](../docs/upstream-validation.md), [region picker](../src-tauri/native/Recording/RegionPicker.swift)
 - Pattern-Key: kap2-synthetic-display-recording-verification
 
 ### Context Maintenance
@@ -569,7 +569,7 @@ Confirm the first candidate's launch error and trace the runnable candidate invo
 ### Metadata
 
 - Source: export compatibility regression
-- Related Files: [external tool runner](../src-tauri/native/ExternalTool.swift), [native verification](../scripts/verify-native.py)
+- Related Files: [external tool runner](../src-tauri/native/Support/ExternalTool.swift), [native verification](../scripts/verify-native.py)
 - Pattern-Key: kap2-ffmpeg-incompatible-executable-fallback
 
 ### Context Maintenance
@@ -600,7 +600,7 @@ Compile against the current SDK and check that a rapid timeline change shows the
 ### Metadata
 
 - Source: macOS 27 compatibility run
-- Related Files: [editor](../src-tauri/native/Editor.swift), [upstream validation](../docs/upstream-validation.md)
+- Related Files: [editor](../src-tauri/native/Editing/Editor.swift), [upstream validation](../docs/upstream-validation.md)
 - Pattern-Key: kap2-editor-isolate-hover-image-generator
 
 ### Context Maintenance
@@ -662,7 +662,7 @@ Use a two-tone fixture, count output audio streams, and decode each one. Check t
 ### Metadata
 
 - Source: packaged audio retest and native export regression
-- Related Files: [video export](../src-tauri/native/VideoExport.swift), [native verification](../scripts/verify-native.py)
+- Related Files: [video export](../src-tauri/native/Export/VideoExport.swift), [native verification](../scripts/verify-native.py)
 - Pattern-Key: kap2-ffmpeg-preserve-audio-streams
 
 ### Context Maintenance
@@ -693,7 +693,7 @@ Use the strict package build to verify actor isolation. In the native editor tes
 ### Metadata
 
 - Source: native timeline implementation and desktop verification
-- Related Files: [editor timeline](../src-tauri/native/EditorTimeline.swift), [window verification](../scripts/verify-window-flow.swift)
+- Related Files: [editor timeline](../src-tauri/native/Editing/EditorTimeline.swift), [window verification](../scripts/verify-window-flow.swift)
 - Pattern-Key: kap2-appkit-timeline-accessibility-actions
 
 ### Context Maintenance
@@ -724,7 +724,7 @@ Reuse same-source thumbnails by timeline time while a more detailed set decodes.
 ### Metadata
 
 - Source: AppKit bitmap coverage probe with a synthetic video
-- Related Files: [timeline projection](../src-tauri/native/TimelineEditing.swift), [filmstrip renderer](../src-tauri/native/EditorTimeline.swift), [frame cache](../src-tauri/native/TimelineFrames.swift)
+- Related Files: [timeline projection](../src-tauri/native/Editing/TimelineEditing.swift), [filmstrip renderer](../src-tauri/native/Editing/EditorTimeline.swift), [frame cache](../src-tauri/native/Editing/TimelineFrames.swift)
 - Pattern-Key: kap2-zoom-preserve-filmstrip-coverage
 
 ### Context Maintenance
@@ -755,7 +755,7 @@ Compare focused and unfocused AppKit snapshots when checking for an extra border
 ### Metadata
 
 - Source: User reference and AppKit trim style probe
-- Related Files: [timeline view](../src-tauri/native/EditorTimeline.swift), [window flow regression](../scripts/verify-window-flow.swift)
+- Related Files: [timeline view](../src-tauri/native/Editing/EditorTimeline.swift), [window flow regression](../scripts/verify-window-flow.swift)
 - Pattern-Key: kap2-native-trim-frame-matches-hit-target
 
 ### Context Maintenance
@@ -786,7 +786,7 @@ Use bitmap comparisons for geometry and relative colors. For an exact screenshot
 ### Metadata
 
 - Source: Local AppKit color sampling at 512 and 1000 points
-- Related Files: [timeline view](../src-tauri/native/EditorTimeline.swift)
+- Related Files: [timeline view](../src-tauri/native/Editing/EditorTimeline.swift)
 - Pattern-Key: kap2-appkit-snapshot-color-profile
 
 ## [LRN-20261204-026] best_practice
@@ -811,7 +811,7 @@ Check the import with legacy defaults and then reopen the settings in a separate
 ### Metadata
 
 - Source: Native desktop, localization, and cross-process settings verification
-- Related Files: [settings store](../src-tauri/native/SettingsStore.swift), [localization probe](../scripts/verify-localizations.py)
+- Related Files: [settings store](../src-tauri/native/Preferences/SettingsStore.swift), [localization probe](../scripts/verify-localizations.py)
 - Pattern-Key: kap2-user-settings-test-isolation
 
 ## [LRN-20261204-027] best_practice
@@ -834,6 +834,10 @@ The login Keychain's dedicated self-signed identity was absent from `security fi
 Verify that each bundle satisfies the other's designated requirement and that the builds have different CDHashes. Grant access to the first installed bundle and verify the second immediately after updating. Exercise a real capture against a synthetic window and compare the complete settings document across both launches.
 
 When checking the designated requirement from a subprocess, search both output streams. `codesign -d -r-` can put `designated =>` on stdout while the diagnostic lines go to stderr.
+
+### Revalidation
+
+When Agent Access is already enabled, a read-only `kap2 targets --json` request confirms Screen Recording access through the installed process. Record the exit status and discard window metadata. The preview and history update matched the verified executable, started a new process, and preserved both the version 2 settings document and the existing grant.
 
 ### Metadata
 
@@ -864,7 +868,7 @@ Probe the registration rectangle when validating native controls. Cover a disabl
 ### Metadata
 
 - Source: AppKit cursor probes on macOS 26 and the [Apple NSView clipping documentation](https://developer.apple.com/documentation/appkit/nsview/clipstobounds)
-- Related Files: [action controls](../src-tauri/native/ActionControls.swift), [editor timeline](../src-tauri/native/EditorTimeline.swift), [desktop regression](../scripts/verify-window-flow.swift)
+- Related Files: [action controls](../src-tauri/native/Desktop/ActionControls.swift), [editor timeline](../src-tauri/native/Editing/EditorTimeline.swift), [desktop regression](../scripts/verify-window-flow.swift)
 - Pattern-Key: kap2-appkit-cursor-bounds-and-nonkey-panels
 
 ## [LRN-20261204-029] best_practice
@@ -889,7 +893,7 @@ Correlate the TCC context, attribution, prompting, and result for a particular s
 ### Metadata
 
 - Source: Local macOS `SystemPolicyDocumentsFolder` logs and installed signature verification
-- Related Files: [recording history](../src-tauri/native/RecordingLibrary.swift), [local signing](../scripts/local-signing.sh)
+- Related Files: [recording history](../src-tauri/native/History/RecordingLibrary.swift), [local signing](../scripts/local-signing.sh)
 - Pattern-Key: kap2-documents-tcc-across-relaunch
 
 ## [LRN-20261204-030] best_practice
@@ -914,7 +918,7 @@ Test a click while the native player is advancing. After release, wait for playb
 ### Metadata
 
 - Source: Native window check reproduced the automatic resume before the change and passed afterward.
-- Related Files: [timeline gestures](../src-tauri/native/EditorTimeline.swift), [editor playback](../src-tauri/native/Editor.swift), [desktop regression](../scripts/verify-window-flow.swift)
+- Related Files: [timeline gestures](../src-tauri/native/Editing/EditorTimeline.swift), [editor playback](../src-tauri/native/Editing/Editor.swift), [desktop regression](../scripts/verify-window-flow.swift)
 - Pattern-Key: kap2-pause-after-completed-pointer-seek
 
 ## [LRN-20261204-031] best_practice
@@ -939,7 +943,7 @@ Check button availability after both history directions and after a new edit dis
 ### Metadata
 
 - Source: Local Swift `UndoManager` probe and native editor window regression
-- Related Files: [editor controls](../src-tauri/native/Editor.swift), [timeline history](../src-tauri/native/EditorTimeline.swift), [desktop regression](../scripts/verify-window-flow.swift)
+- Related Files: [editor controls](../src-tauri/native/Editing/Editor.swift), [timeline history](../src-tauri/native/Editing/EditorTimeline.swift), [desktop regression](../scripts/verify-window-flow.swift)
 - Pattern-Key: kap2-trim-history-range-and-completion-state
 
 ## [LRN-20261204-032] best_practice
@@ -964,7 +968,7 @@ Assert the playhead both before mouse-up and after commit. Use an in-range left 
 ### Metadata
 
 - Source: Native editor window regression and a failing Swift probe of both trim handles
-- Related Files: [timeline selection](../src-tauri/native/TimelineEditing.swift), [trim gestures](../src-tauri/native/EditorTimeline.swift), [window regression](../scripts/verify-window-flow.swift)
+- Related Files: [timeline selection](../src-tauri/native/Editing/TimelineEditing.swift), [trim gestures](../src-tauri/native/Editing/EditorTimeline.swift), [window regression](../scripts/verify-window-flow.swift)
 - Pattern-Key: kap2-preserve-playhead-until-trim-commit
 
 ## [LRN-20261204-033] best_practice
@@ -989,7 +993,7 @@ Verify the mask at the second tick, its presentation opacity during the final ti
 ### Metadata
 
 - Source: Native countdown and selection overlay window regression
-- Related Files: [countdown](../src-tauri/native/RecordingCountdown.swift), [overlay](../src-tauri/native/RegionPicker.swift), [recorder](../src-tauri/native/Recorder.swift)
+- Related Files: [countdown](../src-tauri/native/Recording/RecordingCountdown.swift), [overlay](../src-tauri/native/Recording/RegionPicker.swift), [recorder](../src-tauri/native/Recording/Recorder.swift)
 - Pattern-Key: kap2-final-countdown-mask-fade
 
 ## [LRN-20261204-034] knowledge_gap
@@ -1010,7 +1014,7 @@ A 960 × 504 source was displayed at exactly 960 × 504 physical pixels inside a
 ### Metadata
 
 - Source: Pixel measurement of the editor screenshot and the preview sizing code
-- Related Files: [video preview](../src-tauri/native/VideoPreview.swift), [result layout](../src-tauri/native/ExportResultView.swift)
+- Related Files: [video preview](../src-tauri/native/Editing/VideoPreview.swift), [result layout](../src-tauri/native/Export/ExportResultView.swift)
 - Pattern-Key: kap2-editor-preview-pixel-fit-cap
 
 ## [LRN-20261204-035] knowledge_gap
@@ -1033,7 +1037,7 @@ The native window check renders both guides into a bitmap and verifies that each
 ### Metadata
 
 - Source: Pixel measurement of the user's selection screenshot and the AppKit guide drawing code
-- Related Files: [selection drawing](../src-tauri/native/RegionPicker.swift)
+- Related Files: [selection drawing](../src-tauri/native/Recording/RegionPicker.swift)
 - Pattern-Key: kap2-guide-stroke-backing-pixels
 
 ## [LRN-20261204-036] knowledge_gap
@@ -1054,7 +1058,7 @@ The Dock's ordinary Quit command delivered a quit Apple Event from `com.apple.do
 ### Metadata
 
 - Source: Apple Event probe, two-window Dock test, and Launch Services reopen regression
-- Related Files: [Dock handling](../src-tauri/native/DockQuit.swift), [window flow](../scripts/verify-window-flow.swift)
+- Related Files: [Dock handling](../src-tauri/native/Desktop/DockQuit.swift), [window flow](../scripts/verify-window-flow.swift)
 - Pattern-Key: kap2-dock-quit-apple-event-sender
 
 ## [LRN-20261204-037] knowledge_gap
@@ -1077,7 +1081,7 @@ The history windows now present before validation starts. Background catalog che
 ### Metadata
 
 - Source: Section timings from temporary builds of the recording and export history windows
-- Related Files: [recording history](../src-tauri/native/LibraryWindow.swift), [export history](../src-tauri/native/ExportHistory.swift)
+- Related Files: [recording history](../src-tauri/native/History/LibraryWindow.swift), [export history](../src-tauri/native/History/ExportHistory.swift)
 - Pattern-Key: kap2-history-first-layout-blocking
 
 ## [LRN-20261204-038] knowledge_gap
@@ -1102,5 +1106,841 @@ Keep the scroll view at its full width and reserve trailing space within each ro
 ### Metadata
 
 - Source: AppKit layout probe and recording and export history review
-- Related Files: [shared history table](../src-tauri/native/HistoryNavigation.swift)
+- Related Files: [shared history table](../src-tauri/native/History/HistoryNavigation.swift)
 - Pattern-Key: kap2-history-overlay-scroller-gap
+
+## [LRN-20261204-040] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Native source discovery
+
+### Summary
+
+Keep the localization checker and standalone verifiers recursive when grouping Swift files by feature.
+
+### Details
+
+Cargo and SwiftPM already discovered nested Swift files. The top-level localization scan could miss a moved file and allow an unknown key to ship. The verifier now inserts a nested source into an isolated fixture and requires the checker to report that file and key. Standalone compilers resolve each named source through the native tree and report missing or ambiguous names.
+
+### Metadata
+
+- Source: Nested-source negative check and Apple Silicon native verification
+- Related Files: [Localization checker](../scripts/localizations.mjs), [source lookup](../scripts/native_sources.py), [native regression](../scripts/verify-native.py)
+- Pattern-Key: kap2-native-recursive-checks
+
+## [LRN-20261204-041] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Local app packaging
+
+### Summary
+
+A SwiftPM module cache cannot be reused at a different worktree path.
+
+### Details
+
+Cloning the Cargo release cache into an isolated worktree let the Rust dependencies be reused. The Kap2Control build then reported that a precompiled header referred to the old worktree's module cache. Running `swift package --package-path src-tauri/control --scratch-path <cloned-control-build> clean` cleared the invalid artifacts from the cloned cache. The rebuilt and signed app passed both offline MCP handshakes.
+
+### Metadata
+
+- Source: Isolated Apple Silicon app packaging and packaged control verification
+- Related Files: [Native build](../src-tauri/build.rs), [Local packager](../scripts/package-macos.sh)
+- Pattern-Key: kap2-swiftpm-scratch-cache-path
+
+## [LRN-20261204-042] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Export History row layout
+
+### Summary
+
+Align the action group and its buttons to the trailing edge of their AppKit stacks.
+
+### Details
+
+A real export history row left 92.5 points to the right of its actions. A trailing group alone still left room inside the nested stack, whose contents aligned to the leading edge. Both stacks now use trailing gravity. The shared history scroll view insets the clip view while keeping the scroller at the window edge. The desktop probe observed a 12-point card inset and an 18-point gap to the scroller for long and short names, resized windows, and reused rows.
+
+### Metadata
+
+- Source: Export History row frame assertions and the history scroller verification
+- Related Files: [Export History window](../src-tauri/native/History/ExportHistoryWindow.swift), [History table](../src-tauri/native/History/HistoryNavigation.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-history-action-trailing-gravity
+
+## [LRN-20261204-043] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Media preview appearance
+
+### Summary
+
+Resolve the shared preview background in the view's effective appearance when assigning a layer color.
+
+### Details
+
+AppKit's under-page background resolved to a much darker translucent gray in light appearance on the test Mac. A small blend of the system window and label colors produced opaque, neutral light and dark surfaces. A layer color captures the appearance at assignment, so the shared preview view updates it on effective appearance changes. The editor player layer and the export media view remain centered inside that surface. A later iteration samples a small representative frame and shares that sampling task with the export result. Group the colorful pixels before averaging so opposite colors do not cancel into a gray sample. Each view rebuilds the same tint against its effective appearance. Cancel an old view's observer when its source changes so a late result cannot tint a newer source.
+
+### Metadata
+
+- Source: AppKit color probe and shared preview implementation
+- Related Files: [Preview backdrop](../src-tauri/native/Editing/VideoPreview.swift), [Export result](../src-tauri/native/Export/ExportResultView.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-preview-background-effective-appearance
+
+## [LRN-20261204-044] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Export size estimates
+
+### Summary
+
+Validate export size estimates against clips with the same settings and different motion.
+
+### Details
+
+On the test Mac, AVFoundation's asynchronous estimator returned about 1.24 MB for both static and moving 4-second, 640 × 360, 30 FPS inputs using the highest-quality H.264 preset. Actual exports were about 3.9 KB and 978 KB. The HEVC preset returned about 1.26 MB for both, with actual exports of about 12 KB and 1.20 MB. Those results make the preset estimate unsuitable on its own for a content-sensitive size label. Under Swift 6, the callback form kept the export session in its owning actor for this probe.
+
+Three evenly spaced one-second exports initially looked promising on an eight-second clip with continuous motion. H.264 and HEVC extrapolations were within 5% and 9% of their final sizes, respectively. On a mixed clip whose one-second burst fell outside the three samples, they underestimated by 94% and 92%. The current GIF estimator showed the same blind spot: it returned 2,576 bytes against an 80,575-byte export for the mixed GIF. A two-second GIF produced identical sizes when the estimator encoded every frame.
+
+### Suggested Action
+
+Use a complete trial export for short clips when it fits the background budget. For longer clips, detect changes before choosing representative samples and compare the resulting error with actual exports on distinct footage. Reuse a completed export only while the selected format, source identity, trim, size, frame rate, audio, and encoding options match.
+
+### Resolution
+
+Kap2 prepares GIF selections of up to three seconds with the final encoder and a three-second background budget. The editor shows the completed byte count beside the format picker and cancels the trial when its inputs change. Keep the private file for the lifetime of the matching trial and copy it into the regular export staging directory so quick save and Save As still obey the same atomic publication and collision rules. The native regression confirms the trial is published without encoding again, and changing FPS takes the regular encoding path.
+
+### Metadata
+
+- Source: local AVFoundation estimates and completed exports of synthetic static and moving media
+- Related Files: [Export formats](../src-tauri/native/Export/VideoExport.swift), [Editor export controls](../src-tauri/native/Editing/Editor.swift)
+- Pattern-Key: kap2-content-sensitive-export-size-estimates
+
+## [LRN-20261204-045] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Editor toolbar layout
+
+### Summary
+
+Balance the toolbar's side groups and reflow navigation before the controls compress.
+
+### Details
+
+Use equally sized leading and trailing slots to center the editing controls at typical editor widths. Give that balance lower priority than a control's horizontal compression resistance. Measure all three groups at their fitting widths and move navigation to a separate trailing row when space runs out. The same semantic timecode color serves the range and the ruler in both appearances. The native window checks cover the wide arrangement, minimum width, and appearance changes.
+
+The two band fills already distinguish the toolbar from the ruler. A playhead crosses both the ruler and changing thumbnail colors, so draw its marker and stem as one white shape with a fine dark outline. Align the stem to the window's backing scale. The desktop check samples the rendered marker, join, and stem in both appearances to catch a color change across the boundary.
+
+### Metadata
+
+- Source: Kap2 native timeline window regression
+- Related Files: [Timeline toolbar](../src-tauri/native/Editing/EditorTimelineToolbar.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-centered-toolbar-narrow-reflow
+
+## [LRN-20261204-046] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Local macOS packaging
+
+### Summary
+
+Check free disk space when `swiftc` reports an output-stream I/O failure during packaging.
+
+### Details
+
+The release build failed with `No space left on device` after the native suites had passed. The SwiftPM test build and the Cargo release build use different output directories. Running `xcrun swift package --package-path src-tauri clean` removed the regenerable test build while preserving Cargo's cached dependencies and the existing signed app. After clearing the task's temporary fixtures, the release build and packaged MCP smoke check passed.
+
+### Metadata
+
+- Source: local disk-space diagnosis, release rebuild, and packaged CLI verification
+- Related Files: [Local package script](../scripts/package-macos.sh), [Native verifier](../scripts/verify-native.py)
+- Pattern-Key: kap2-native-package-disk-space
+
+## [LRN-20261204-047] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Editor and export previews
+
+### Summary
+
+Reuse one blurred source frame in both previews and keep trim-handle scrubbing separate from the playhead.
+
+### Details
+
+Extend frame edges before Gaussian blur and crop the result back to the frame extent. This keeps the preview matte filled at the perimeter. Share the finished image between windows and let each view apply its appearance shading. During handle drags, wait for the current precise player seek before reading the latest handle position and seeking again. On release, show the committed playhead and keep the player paused.
+
+### Metadata
+
+- Source: native preview and trim regression checks
+- Related Files: [Video preview](../src-tauri/native/Editing/VideoPreview.swift), [Editor](../src-tauri/native/Editing/Editor.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-shared-preview-frame-and-serialized-trim-seeks
+
+## [LRN-20261204-048] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Editor and export previews
+
+### Summary
+
+Use the dominant brightness of a screen recording as the base for its preview matte.
+
+### Details
+
+Sample the frame interior and average the middle half of the brightness distribution. A small icon or white text has little effect on a dark interface, and evenly split dark and light regions get an intermediate tone. Apply only a bounded tint from the average color and blend in the same blurred frame. The editor and completed export share the sample. The progress label uses an appearance-matched neutral surface until the media preview is shown.
+
+The ruler pixel check compares the visible mark with its neighboring gutter. Color management can shift captured bitmap channels away from their original design values, even when the geometry is correct.
+
+### Metadata
+
+- Source: adaptive preview fixtures and native desktop bitmap checks
+- Related Files: [Video preview](../src-tauri/native/Editing/VideoPreview.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-dominant-brightness-preview-matte
+
+## [LRN-20261204-049] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording history
+
+### Summary
+
+Bind a history thumbnail and its matte as one cached preview.
+
+### Details
+
+Use the same representative-frame request as the editor. Derive the matte from the decoded poster in the existing viewport task and cache both under the source fingerprint. A reused cell then replaces or clears both layers together. The desktop regression starts with a portrait that exposes the side margins, scrolls to a different source, and checks that the next cell has its own matte.
+
+### Metadata
+
+- Source: fixed black thumbnail backgrounds and recording history viewport regression
+- Related Files: [Recording history](../src-tauri/native/History/LibraryWindow.swift), [Video preview](../src-tauri/native/Editing/VideoPreview.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-history-thumbnail-and-matte-cache
+
+## [LRN-20261204-050] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Preview backdrop design
+
+### Summary
+
+Review fixed matte presets against the same footage and test automatic selection independently.
+
+### Details
+
+Keep the preview sample and its aspect ratio fixed while switching presets, so changes in the matte are easy to judge. Calculate automatic matches from raster samples and check that small saturated details leave neutral recordings in the neutral group. When adding subtle grain, inspect both themes at full scale. The low bits of a linear congruential generator produced visible diagonal patterns in the tiled preview. A deterministic xorshift sequence removed that pattern.
+
+### Metadata
+
+- Source: Kap2 backdrop preset prototype and browser checks in both orientations
+- Pattern-Key: kap2-fixed-matte-preset-review
+
+## [LRN-20261204-051] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording backdrop presets
+
+### Summary
+
+Resolve a backdrop once per recording fingerprint and calibrate the matcher on decoded video.
+
+### Details
+
+The catalog accepts the first valid preset for the recording ID and fingerprint. An editor and a visible gallery card can finish asynchronous sampling in either order and receive the stored result. Moving the file retains the choice. Replacing its contents clears it. A pale green fixture matched correctly as an RGB bitmap but fell below the chroma cutoff after H.264 encoding and AVFoundation decoding. Verify muted colors on encoded fixtures in both orientations.
+
+### Metadata
+
+- Source: shared preset regression and AVFoundation decoding of sixteen MP4 fixtures
+- Related Files: [Preset matcher](../src-tauri/native/Editing/PreviewBackdropPreset.swift), [Recording library](../src-tauri/native/History/RecordingLibrary.swift)
+- Pattern-Key: kap2-persisted-preset-and-decoded-calibration
+
+## [LRN-20261204-052] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording history gallery
+
+### Summary
+
+Replace the selection set when browsing a single-selection collection view programmatically.
+
+### Details
+
+AppKit's select-items method adds index paths. After a mouse click followed by keyboard selection, the gallery could show outlines on both items. Assigning a singleton selection set and scrolling separately keeps the card outline and the preview selection synchronized. The selected source remains a demand for the preview even when its card scrolls offscreen.
+
+After a horizontal jump, the clip view moved before AppKit updated its visible item views. Use layout attributes intersecting the document viewport to decide which recordings need posters when the bounds notification arrives.
+
+### Metadata
+
+- Source: isolated recording history window and selection regression
+- Related Files: [Recording gallery](../src-tauri/native/History/RecordingHistoryGallery.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-gallery-singleton-selection
+
+## [LRN-20261204-053] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit split view sizing
+
+### Summary
+
+Seed the sidebar width when constructing a resizable split view.
+
+### Details
+
+A zero-width sidebar fell back to its minimum width, and a high holding priority kept a later divider move from changing it. Initializing the sidebar view with its intended width and putting its holding priority just above the preview's let the divider move while the preview took the extra space on window resize. When restoring a sidebar at a narrow window size, AppKit tried to expand the window to fit the old sidebar width. Restoring the saved window frame lets both panes adapt to the available width.
+
+### Metadata
+
+- Source: native split view sizing probe and Recording History desktop regression
+- Related Files: [Recording History window](../src-tauri/native/History/LibraryWindow.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-split-view-sidebar-sizing
+
+## [LRN-20261204-054] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording history cards
+
+### Summary
+
+Calculate the uniform card height from the width inside the scroll view's side insets.
+
+### Details
+
+HistoryScrollView centers its clip view between two scroller insets. HistoryTable subtracts both insets before calculating the row height from the thumbnail aspect ratio. The card can fill its row as the divider moves, and the table can continue to load posters for visible rows. Keep the filename as the card's accessibility label and display its metadata with the active preview.
+
+### Metadata
+
+- Source: card-only Recording History layout and divider resize regression
+- Related Files: [History table](../src-tauri/native/History/HistoryNavigation.swift), [Recording card](../src-tauri/native/History/RecordingHistoryRow.swift)
+- Pattern-Key: kap2-aspect-ratio-history-cards
+
+## [LRN-20261204-055] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording history preview design
+
+### Summary
+
+Treat the preview and its metadata as one surface when the video already has a visible edge.
+
+### Details
+
+Recording History painted its preset on the player view and used the window surface under the metadata. A tall, saturated example exposes the two side mattes and the seam above the metadata at the same time. The shared backdrop renderer still draws a neutral gradient for a nil preset. A transparent history player lets the preview and metadata inherit one system window surface, with a one-pixel outline confined to the fitted video. The same centered native toolbar can host leading and trailing actions in a single row.
+
+### Metadata
+
+- Source: native light and dark window captures and the 610-point history window regression
+- Related Files: [Recording History window](../src-tauri/native/History/LibraryWindow.swift), [Preview background](../src-tauri/native/Editing/VideoPreview.swift)
+- Pattern-Key: kap2-history-single-preview-surface
+
+## [LRN-20261204-056] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Preview backdrop mockups
+
+### Summary
+
+Use the production preset matcher and renderer when comparing backdrop layouts.
+
+### Details
+
+Run PreviewBackdropPreset.sample on the encoded mockup footage and render PreviewBackdrop into an offscreen bitmap. Call displayIfNeeded on its child layers before rendering so the exported bitmap includes the grain. Reuse that exact rendered asset in each layout and vary only its placement, clipping, and opacity. This exercises decisions based on the real gradient and texture and makes the comparisons repeatable across light and dark recordings.
+
+### Metadata
+
+- Source: native backdrop rendering and the Recording History layout comparison
+- Related Files: [Preset matcher](../src-tauri/native/Editing/PreviewBackdropPreset.swift), [Backdrop renderer](../src-tauri/native/Editing/VideoPreview.swift)
+- Pattern-Key: kap2-native-backdrop-mockups
+
+## [LRN-20261204-057] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording history backdrop
+
+### Summary
+
+Mask the backdrop layer behind the preview, with its lower fade aligned to the metadata.
+
+### Details
+
+Recording History reuses the stored preset on a separate PreviewBackdrop below the player and footer. Nested horizontal and vertical alpha gradients preserve the native texture near the video and fade to the system window surface. Calculate the vertical stops from the footer's actual frame when the pane lays out. In a screenshot comparison, hide AVPlayerView controls on both sides so the transient control dimming cannot be mistaken for a backdrop covering the video.
+
+### Metadata
+
+- Source: native narrow-window history regression and light and dark screenshot comparison with the backdrop toggled
+- Related Files: [Recording History window](../src-tauri/native/History/LibraryWindow.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-history-layered-backdrop-fade
+
+## [LRN-20261204-058] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording history backdrop
+
+### Summary
+
+Bound the backdrop's brightness difference from the window surface before fading its edges.
+
+### Details
+
+A dark preset with a near-opaque middle can look like heavy horizontal bars around a wide video even when every outer edge fades smoothly. Resolve the semantic window color in the view's effective appearance and compare its grayscale value with the preset's base and glow colors. Cap the opacity using the largest difference so Ocean and Carbon become subtle on a light window while Fog retains more detail. Recompute on appearance changes and apply the result to the backdrop view behind the player.
+
+### Metadata
+
+- Source: native appearance switching, visible history selection, and same-frame before-and-after screenshots
+- Related Files: [Recording History window](../src-tauri/native/History/LibraryWindow.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-history-backdrop-brightness-budget
+
+## [LRN-20261204-059] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording History keyboard shortcuts
+
+### Summary
+
+Handle preview Space commands in the window scope when thumbnails own keyboard focus.
+
+### Details
+
+AVPlayerView can play on Space with its own controls focused. The same ready, paused preview stayed paused when a thumbnail table received the real key-down event. NSTableView inherits NSControl, so a playback shortcut that excludes every NSControl also excludes the gallery. Dispatch the window shortcut before row shortcuts so a collapsed sidebar still allows playback. Consume key repeats for the window playback command and keep the normal activation behavior of focused buttons.
+
+### Metadata
+
+- Source: native Space event reproduced with a ready history video and verified with the thumbnail list focused and collapsed
+- Related Files: [History shortcut dispatch](../src-tauri/native/History/HistoryNavigation.swift), [Recording History window](../src-tauri/native/History/LibraryWindow.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-history-space-window-scope
+
+## [LRN-20261204-060] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit media cards
+
+### Summary
+
+Resolve text colors against the card's preset and keep the shadow outside its clip.
+
+### Details
+
+The shared backdrop can contain the player and metadata as one clipped card. Give the shadow its own layer and an explicit path so it follows the card frame without evaluating the playing video for shadow geometry. Apply the preset's light or dark appearance to the card. AppKit can resolve a semantic color to the current appearance when an alpha component is applied. A dynamic color provider keeps the metadata ink tied to the card's appearance. Native screenshot sampling found that the default secondary label was too faint on Fog even though the title remained legible.
+
+### Metadata
+
+- Source: native screenshot and footer contrast comparisons for Fog and Ocean in opposing window appearances
+- Related Files: [Recording History window](../src-tauri/native/History/LibraryWindow.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-media-card-local-appearance
+
+## [LRN-20261204-061] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit sidebar materials
+
+### Summary
+
+Use a system sidebar and expose the window background where the glass should pick up color.
+
+### Details
+
+On macOS 26.5.2, an isolated AppKit window using `NSSplitViewItem(sidebarWithViewController:)` drew the inset system sidebar. Its sidebar stayed neutral over the synthetic backdrop while the window had an opaque fill. With `isOpaque = false` and a clear window background, the same item picked up blue near the top and green near the bottom when moved across colored bands. Give the detail pane its own background and keep the navigation content transparent. AppKit scroll edge effects deal with scrolling under floating controls.
+
+### Metadata
+
+- Source: synthetic AppKit window position probe and Apple's WWDC25 AppKit design session
+- Related Files: [Recording History split view](../src-tauri/native/History/LibraryWindow.swift)
+- Pattern-Key: kap2-native-sidebar-background-compositing
+
+## [LRN-20261204-062] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit and Tauri sidebars
+
+### Summary
+
+Use a unified toolbar for glass behind the window controls. Keep a content view attached while moving WebKit.
+
+### Details
+
+On macOS 26.5.2, a compact toolbar placed the traffic lights above the glass in both root and embedded split view controllers. The unified toolbar extended the same system sidebar under the traffic lights. The native sidebar can sit in the existing file drop controller.
+
+Tao reads `window.contentView` while handling layout. Setting it to `nil` while moving the existing Wry view crashed the packaged app. A placeholder view kept the window valid until the split view took over. A source-list table with empty selection disabled can already have its first row selected when the delegate is installed. Publish that initial selection explicitly so the mounted web content immediately renders the correct section.
+
+### Metadata
+
+- Source: packaged Preferences launch and selection checks, AppKit toolbar variants over a synthetic backdrop
+- Related Files: [Window title and sidebar material](../src-tauri/native/Desktop/WindowTitle.swift), [Preferences sidebar](../src-tauri/native/Preferences/PreferencesSidebar.swift)
+- Pattern-Key: kap2-full-height-sidebar-with-webkit
+
+## [LRN-20261204-063] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit glass sidebar edges
+
+### Summary
+
+Place a behind-window material underneath the whole split view to blur the sidebar gutters.
+
+### Details
+
+The native glass is inset from the window frame. With a clear window background, sharp details behind the window remain visible in the gaps around the glass. A root-level `NSVisualEffectView` using `.underWindowBackground` and `.behindWindow` blurs those gaps while the system sidebar still picks up color. Keep the material below the split view and the right pane opaque. A synthetic striped backdrop revealed the bug at both window edges and verified the fix in light and dark appearances.
+
+### Metadata
+
+- Source: installed and packaged window comparisons over a synthetic striped backdrop on macOS 26.5.2
+- Related Files: [Window sidebar material](../src-tauri/native/Desktop/WindowTitle.swift), [Desktop checks](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-glass-sidebar-gutter-material
+
+## [LRN-20261204-064] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit sidebar and detail composition
+
+### Summary
+
+Use the system window material across both panes and allow AppKit to supply the overlay safe area.
+
+### Details
+
+A backing material can pass a transparency test and still leave a visible break at the divider. On macOS 26.5.2, `.underWindowBackground` produced a gray rim beside an independently filled white detail pane. Sharing `.windowBackground` with `.followsWindowActiveState` removed that break in both key and inactive windows while retaining subtle backdrop tint. Enable `automaticallyAdjustsSafeAreaInsets` on the detail item and pin media and WebKit content to its usable area. WebKit's system `Canvas` matched the native surface in light and dark appearance. Extending a media card through `NSBackgroundExtensionView` pulled its dark content into the titlebar in the prototype.
+
+### Metadata
+
+- Source: AppKit composition variants and before/after screenshots from packaged Kap2 windows over the same backdrop
+- Related Files: [Window chrome](../src-tauri/native/Desktop/WindowTitle.swift), [Recording History](../src-tauri/native/History/LibraryWindow.swift), [Preferences](../src-tauri/native/Preferences/PreferencesSidebar.swift)
+- Pattern-Key: kap2-sidebar-shared-system-canvas
+
+## [LRN-20261204-065] best_practice
+
+**Logged**: 2026-12-04
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit window outline and sidebar depth
+
+### Summary
+
+Use the standard opaque window background for the system outline and sidebar shadow.
+
+### Details
+
+On macOS 26.5.2, a clear window filled with a behind-window material drew a darker outermost strip than Finder even when the top and split backgrounds were continuous. Restoring the opaque semantic window background matched the sampled Finder outline in key and inactive states. Turning off `hasShadow` removed the rest of the window shadow as well. AppKit still drew the floating sidebar's focus-dependent projection and picked up backdrop tint with the standard window surface. Use the key and inactive captures of the same window to measure the sidebar shadow separately from the outline.
+
+### Metadata
+
+- Source: controlled Finder and packaged Kap2 screenshots with matched backdrop and focus states
+- Related Files: [Window chrome](../src-tauri/native/Desktop/WindowTitle.swift), [Desktop verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-system-window-outline-and-sidebar-shadow
+
+## [LRN-20261204-066] knowledge_gap
+
+**Logged**: 2026-12-04
+**Priority**: low
+**Status**: resolved
+**Area**: Preferences sidebar layout
+
+### Summary
+
+Account for scroll view content insets when aligning native rows with the web pane.
+
+### Details
+
+The unified toolbar's safe area started 66 points below the top of the window, while the first preferences card started at 60. Moving the scroll view to 60 left the first row at 66 because automatic content insets compensated for the offset. Disabling automatic insets for this sidebar makes the explicit position control the row itself. Packaged screenshots showed both top edges at pixel 120 in the normal and narrow window.
+
+### Metadata
+
+- Source: AppKit layout probe and packaged Preferences screenshots at two window widths
+- Related Files: [Preferences sidebar](../src-tauri/native/Preferences/PreferencesSidebar.swift), [Preferences styles](../src/App.css)
+- Pattern-Key: kap2-preferences-scroll-top-alignment
+
+## [LRN-20261205-001] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit editor window chrome
+
+### Summary
+
+Use a visible unified toolbar to give a full-bleed editor the system toolbar window outline.
+
+### Details
+
+On macOS 26.5.2, the titlebar-only editor used smaller corners than the unified toolbar in Preferences and Recording History. A visible, empty `NSToolbar` with `.unified` gave all three windows the same outer shape. The editor's title and traffic lights can still follow pointer hover. Hiding the toolbar itself restores the smaller outline. Shadow-free window captures made it possible to compare the four alpha silhouettes directly.
+
+### Metadata
+
+- Source: packaged window captures and isolated AppKit toolbar variants
+- Related Files: [Editor window](../src-tauri/native/Editing/Editor.swift), [Desktop verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-native-toolbar-window-corners
+
+## [LRN-20261205-002] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit Recording History toolbar
+
+### Summary
+
+Place a sidebar toggle before the system tracking separator to anchor it beside the traffic lights.
+
+### Details
+
+With the native sidebar expanded, AppKit positions ordinary toolbar items in the detail pane. A leading toggle there moves with the sidebar divider and jumps when the sidebar closes. Inserting `.sidebarTrackingSeparator` after the toggle puts it in the sidebar portion of the toolbar. The same pointer position collapsed and restored the list in both the 960-point and 610-point packaged windows.
+
+### Metadata
+
+- Source: AppKit layout comparison, desktop regression, and pointer checks in the packaged app
+- Related Files: [Window toolbar](../src-tauri/native/Desktop/WindowTitle.swift), [Recording History](../src-tauri/native/History/LibraryWindow.swift)
+- Pattern-Key: kap2-anchor-sidebar-toolbar-item
+
+## [LRN-20261205-003] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit area preset menus
+
+### Summary
+
+Use a right-aligned tab stop in a native menu title for a secondary ratio column.
+
+### Details
+
+`NSMenuItemBadge` displays trailing text in a capsule on macOS 26.5.2. An attributed title with a measured right-aligned tab and semantic secondary label color displays a plain ratio column. AppKit draws the checkmark and adjusts both text colors when a row is highlighted. An `NSPopUpButtonCell` with `usesItemFromMenu` disabled needs an explicit `menuItem` to display a compact title. Changing the selected menu item and restoring a recent area both update this display item.
+
+### Metadata
+
+- Source: native menu appearance probes and mouse and keyboard checks against the production region picker
+- Related Files: [Area controls](../src-tauri/native/Recording/RegionPicker.swift), [Desktop verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-native-menu-ratio-column
+
+## [LRN-20261205-004] knowledge_gap
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit toolbar control hover
+
+### Summary
+
+Track hover using the toolbar button's actual hit rectangle.
+
+### Details
+
+The title bar reported a visible rectangle much larger than the sidebar button's bounds. Tracking with `.inVisibleRect` left the packaged button at its idle appearance when the pointer moved over it. Using `cursorHitRect` for an explicit tracking rectangle and updating hover on pointer motion produced the circular highlight and stronger icon tint. A screenshot pair taken at the same window position verified both changes.
+
+### Metadata
+
+- Source: native toolbar layout probe, packaged window screenshot comparison, and expanded/collapsed pointer checks
+- Related Files: [Sidebar button](../src-tauri/native/History/LibraryWindow.swift), [Hit rectangle](../src-tauri/native/Desktop/ActionControls.swift)
+- Pattern-Key: kap2-sidebar-hover-hit-rectangle
+
+## [LRN-20261205-005] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit sidebar scroll edge
+
+### Summary
+
+Extend the sidebar scroll view beneath the system toolbar to activate its native soft edge.
+
+### Details
+
+Pinning the list to the sidebar's safe area clipped thumbnails at a hard horizontal line. Extending the scroll view to the sidebar's top lets AppKit fade and blur the scrolling thumbnails beneath the toolbar. The automatic content inset incorporates `NSView.additionalSafeAreaInsets`, so the same six-point spacing applies to the first card at rest. Pin the empty-state message to the safe area. In the packaged app, the same colorful test thumbnail faded into the control area during scrolling and returned to its previous position at the top.
+
+### Metadata
+
+- Source: AppKit layout variants, packaged scroll captures, and desktop window verification
+- Related Files: [Recording History](../src-tauri/native/History/LibraryWindow.swift), [History list](../src-tauri/native/History/HistoryNavigation.swift)
+- Pattern-Key: kap2-sidebar-native-scroll-edge
+
+## [LRN-20261205-006] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit sidebar titlebar material
+
+### Summary
+
+Add a masked titlebar material inside the sidebar safe-area inset to soften bright thumbnail colors.
+
+### Details
+
+The native scroll edge can still let saturated thumbnail colors show strongly behind the window controls. A `.titlebar` visual effect with `.withinWindow` blending and a downward fade reduces the color there. The lower edge follows the top safe-area guide so the first thumbnail starts below the extra material at rest. The overlay returns `nil` from `hitTest` so the original scroll and button events reach their controls. Packaged captures over the same colorful fixture verified the stronger material and the original first-card position.
+
+### Metadata
+
+- Source: light and dark AppKit material probes, packaged captures, and desktop window verification
+- Related Files: [Recording History](../src-tauri/native/History/LibraryWindow.swift)
+- Pattern-Key: kap2-titlebar-material-over-native-scroll-edge
+
+## [LRN-20261205-007] knowledge_gap
+
+**Logged**: 2026-12-05
+**Priority**: low
+**Status**: resolved
+**Area**: Editor pointer tracking
+
+### Summary
+
+Convert pointer positions into the preview's hit rectangle for titlebar hover.
+
+### Details
+
+Computing the hover boundary from the height of the bottom export bar included the playback controls and timeline. Store the actual preview view and convert each window event to its visible hit rectangle. This follows the preview as the layout changes. Packaged pointer checks verified that entering the preview reveals the titlebar and that moving over playback controls, the timeline, or export controls hides it.
+
+### Metadata
+
+- Source: native window regression and packaged hover screenshots
+- Related Files: [Editor window](../src-tauri/native/Editing/Editor.swift), [Desktop verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-editor-preview-hit-rectangle-for-titlebar
+
+## [LRN-20261205-008] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit editor titlebar layout
+
+### Summary
+
+Update the hover titlebar height in `updateConstraints()` before AppKit lays out the band and label.
+
+### Details
+
+Changing the constraint in the root view's `layout()` left the band at 32 pt even though its height constraint was 52 pt. The label moved 20 pt above the traffic lights. Moving the calculation to `updateConstraints()` let AppKit apply the new geometry to the band and label together. Check the first hover before changing the timeline layout, since a later layout pass can mask the mismatch.
+
+### Metadata
+
+- Source: AppKit layout reproduction and editor window regression
+- Related Files: [Editor window](../src-tauri/native/Editing/Editor.swift), [Desktop verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-editor-titlebar-height-update-constraints
+
+## [LRN-20261205-009] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording backdrop compatibility
+
+### Summary
+
+Resolve retired preset IDs at the shared catalog lookup.
+
+### Details
+
+A legacy dark ID can resolve to a current light preset before the editor or history requests a representative frame. The catalog keeps the source fingerprint and saved edits intact, while all preview surfaces immediately receive the same current preset. New matches write a current ID. A pale green H.264 sample decoded to a 16-level RGB channel spread on macOS, so the matcher accepts that tint while still requiring a dominant hue across the sample.
+
+### Metadata
+
+- Source: legacy catalog checks and sixteen decoded H.264 samples in both orientations
+- Related Files: [Preset matcher](../src-tauri/native/Editing/PreviewBackdropPreset.swift), [Recording library](../src-tauri/native/History/RecordingLibrary.swift)
+- Pattern-Key: kap2-retired-preset-ids-resolve-at-catalog-read
+
+## [LRN-20261205-010] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: Native preview surfaces
+
+### Summary
+
+Let the window supply the preview background and align the outline to the fitted video.
+
+### Details
+
+A transparent stage and metadata area share the window's semantic background as its appearance changes. Draw the outline at the fitted video bounds and derive its width from the backing scale. In desktop checks, allow half a physical pixel when comparing fitted bounds. Aspect-fit arithmetic returned a height of `249.00000000000003` pt in a 249 pt stage and failed an exact `CGRect.contains` check despite correct rendering.
+
+### Metadata
+
+- Source: native window checks and a portrait export in both appearances
+- Related Files: [Video preview](../src-tauri/native/Editing/VideoPreview.swift), [Desktop verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-preview-window-background-and-pixel-tolerance
+
+## [LRN-20261205-011] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: AppKit sidebar scrollers
+
+### Summary
+
+Measure the knob separately from the scroller frame when matching a sidebar scrollbar.
+
+### Details
+
+On macOS 26.5.2, `NSScroller.scrollerWidth(for:scrollerStyle:)` reports a 15 pt frame for a small overlay scroller, while `rect(for: .knob)` reports a 4 pt unexpanded knob. The regular overlay knob measures 6 pt. Set the vertical scroller's control size and let AppKit choose the style from the user's scroll bar preferences. Keeping card insets independent of the knob size avoids resizing the thumbnail grid.
+
+### Metadata
+
+- Source: Finder sidebar comparison and AppKit overlay and legacy width probe
+- Related Files: [History table](../src-tauri/native/History/HistoryNavigation.swift), [Recording History](../src-tauri/native/History/LibraryWindow.swift)
+- Pattern-Key: kap2-sidebar-scroller-frame-versus-knob
+
+## [LRN-20261205-012] best_practice
+
+**Logged**: 2026-12-05
+**Priority**: medium
+**Status**: resolved
+**Area**: Recording History preview layout
+
+### Summary
+
+Align the preview area with the first thumbnail's resting top edge and center the fitted video within it.
+
+### Details
+
+An 8 pt table intercell spacing puts the first thumbnail 4 pt below the scroll content's top. Share the 10 pt content inset across the two panes and subtract that 4 pt when positioning the sidebar's scroll content. Use window coordinates to compare the preview area's top with the first thumbnail at rest. Check the media midpoint separately so wide or small clips use equal margins. Portrait, landscape, and 320 by 180 playback verified both constraints at two window widths. Scrolling the sidebar leaves the preview area pinned.
+
+### Metadata
+
+- Source: Recording History window geometry and playback checks on macOS 26.5.2
+- Related Files: [Recording History](../src-tauri/native/History/LibraryWindow.swift), [Desktop verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-align-history-preview-to-resting-thumbnail
