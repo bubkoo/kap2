@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import UniformTypeIdentifiers
 
 enum VideoInput {
@@ -47,6 +47,8 @@ struct RecordingEntry: Codable, Identifiable, Sendable {
     var videoSize: CGSize?
     var frameRate: Int?
     var edits: EditSettings?
+    // Preserve preset IDs written by older versions of the recording library.
+    var backdropPresetID: String?
 }
 
 enum LibraryError: Kap2DisplayError {
@@ -257,6 +259,7 @@ final class RecordingLibrary {
         entries[index].duration = nil
         entries[index].videoSize = nil
         entries[index].frameRate = nil
+        entries[index].backdropPresetID = nil
     }
 
     private func sourceDidChange() {

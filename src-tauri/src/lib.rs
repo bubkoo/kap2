@@ -14,6 +14,7 @@ struct PluginNavigation {
 }
 
 static PLUGIN_NAVIGATION: Mutex<Option<PluginNavigation>> = Mutex::new(None);
+static PREFERENCES_SECTION: Mutex<Option<String>> = Mutex::new(None);
 
 extern "C" fn request_exit() {
     if let Some(app) = APP.get() {
@@ -44,9 +45,25 @@ extern "C" fn update_app_options(payload: *const c_char) {
 
 extern "C" fn show_preferences() {
     if let Some(window) = APP.get().and_then(|app| app.get_webview_window("main")) {
-        let _ = window.show();
-        let _ = window.set_focus();
+        if let Ok(native) = window.ns_window() {
+            unsafe { kap2_present_dock_window(native) };
+        } else {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
         let _ = window.emit("preferences-shown", ());
+    }
+}
+
+extern "C" fn update_preferences_section(value: *const c_char) {
+    let section = unsafe { CStr::from_ptr(value) }
+        .to_string_lossy()
+        .into_owned();
+    if let Ok(mut current) = PREFERENCES_SECTION.lock() {
+        *current = Some(section.clone());
+    }
+    if let Some(app) = APP.get() {
+        let _ = app.emit("preferences-section-changed", &section);
     }
 }
 
@@ -58,6 +75,11 @@ extern "C" fn show_plugin_preferences(message: *const c_char) {
                 .into_owned()
         });
         *navigation = Some(PluginNavigation { message });
+    }
+    if let Some(window) = APP.get().and_then(|app| app.get_webview_window("main"))
+        && let Ok(native) = window.ns_window()
+    {
+        unsafe { kap2_select_plugin_preferences_section(native) };
     }
     show_preferences();
     if let Some(app) = APP.get() {
@@ -115,9 +137,14 @@ impl From<i32> for Appearance {
 unsafe extern "C" {
     fn kap2_run_command_line();
     fn kap2_initialize_recorder_menu(show_preferences: extern "C" fn());
-    fn kap2_configure_preferences_titlebar(window: *mut c_void);
+    fn kap2_configure_preferences_titlebar(
+        window: *mut c_void,
+        on_section_change: extern "C" fn(*const c_char),
+    );
+    fn kap2_select_plugin_preferences_section(window: *mut c_void);
     fn kap2_resize_preferences(height: f64);
     fn kap2_reopen(has_visible_windows: bool);
+    fn kap2_present_dock_window(window: *mut c_void);
     fn kap2_restore_menu_bar_mode_if_idle();
     fn kap2_set_quit_callback(callback: extern "C" fn());
     fn kap2_audio_preferences() -> i32;
@@ -174,6 +201,11 @@ fn resize_preferences(window: tauri::WebviewWindow, height: u32) -> Result<(), S
     window
         .run_on_main_thread(move || unsafe { kap2_resize_preferences(f64::from(height)) })
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn preferences_sidebar_section() -> Option<String> {
+    PREFERENCES_SECTION.lock().ok()?.clone()
 }
 
 #[tauri::command]
@@ -276,6 +308,7 @@ pub fn run() {
             audio_preferences,
             set_audio_preferences,
             resize_preferences,
+            preferences_sidebar_section,
             request_app_options,
             update_app_option,
             app_options_action,
@@ -308,7 +341,7 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main")
                 && let Ok(native) = window.ns_window()
             {
-                unsafe { kap2_configure_preferences_titlebar(native) };
+                unsafe { kap2_configure_preferences_titlebar(native, update_preferences_section) };
             }
             unsafe {
                 kap2_set_quit_callback(request_exit);

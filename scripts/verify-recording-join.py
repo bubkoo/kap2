@@ -8,6 +8,8 @@ import struct
 import subprocess
 import tempfile
 
+from native_sources import native_sources
+
 
 def run(*args):
     return subprocess.check_output(args)
@@ -85,8 +87,7 @@ import Foundation
     binary = work / "probe"
     run("node", str(root / "scripts/localizations.mjs"), "--output", str(work))
     run("xcrun", "swiftc", "-swift-version", "6", "-target", f"{platform.machine()}-apple-macosx15.0",
-        str(root / "src-tauri/native/Localization.swift"), str(root / "src-tauri/native/SettingsStore.swift"),
-        str(root / "src-tauri/native/RecordingShortcut.swift"), str(root / "src-tauri/native/RecordingJoin.swift"),
+        *native_sources("Localization", "SettingsStore", "RecordingShortcut", "RecordingJoin"),
         str(probe), "-o", str(binary))
 
     first = work / "first.mp4"

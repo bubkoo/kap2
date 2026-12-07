@@ -16,20 +16,77 @@ struct VideoGeometry {
     }
 }
 
+extension AVPlayer {
+    @MainActor
+    func togglePreviewPlayback() {
+        if rate != 0 {
+            pause()
+            return
+        }
+        if let duration = currentItem?.duration.seconds, duration.isFinite,
+           currentTime().seconds >= duration - 1.0 / 60_000 {
+            seek(to: .zero)
+        }
+        play()
+    }
+}
+
+@MainActor
+final class PreviewMediaFrame: NSView {
+    private let outline = CALayer()
+
+    init(cornerRadius: CGFloat = 5) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadius
+        layer?.masksToBounds = true
+        outline.cornerRadius = cornerRadius
+        outline.zPosition = 1
+        layer?.addSublayer(outline)
+        updateOutline()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateOutline()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateOutline()
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outline.frame = bounds
+        CATransaction.commit()
+    }
+
+    private func updateOutline() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            outline.borderColor = NSColor.labelColor.withAlphaComponent(0.16).cgColor
+        }
+        outline.borderWidth = 1 / (window?.backingScaleFactor ?? 1)
+    }
+}
+
 @MainActor
 final class VideoPreview: NSView {
     let playerLayer = AVPlayerLayer()
+    private let media = PreviewMediaFrame(cornerRadius: 0)
     var sourceSize = CGSize.zero {
         didSet { needsLayout = true }
     }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
-        layer?.masksToBounds = true
         playerLayer.videoGravity = .resizeAspect
-        layer?.addSublayer(playerLayer)
+        addSubview(media)
+        media.layer?.addSublayer(playerLayer)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -46,7 +103,8 @@ final class VideoPreview: NSView {
                                                   width: size.width, height: size.height)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        playerLayer.frame = frame
+        media.frame = frame
+        playerLayer.frame = media.bounds
         CATransaction.commit()
     }
 

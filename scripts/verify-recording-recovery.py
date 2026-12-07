@@ -8,6 +8,8 @@ import struct
 import subprocess
 import tempfile
 
+from native_sources import native_sources
+
 REPO = Path(__file__).resolve().parents[1]
 
 
@@ -92,10 +94,8 @@ def verify(root):
     encode(second, 'blue', 900)
     executable = root / 'verify-recovery'
     run('xcrun', 'swiftc', '-swift-version', '6', '-target', 'arm64-apple-macosx15.0',
-        str(REPO / 'src-tauri/native/Localization.swift'), str(REPO / 'src-tauri/native/SettingsStore.swift'),
-        str(REPO / 'src-tauri/native/RecordingShortcut.swift'),
-        str(REPO / 'src-tauri/native/RecordingRecovery.swift'), str(REPO / 'src-tauri/native/RecordingJoin.swift'),
-        str(REPO / 'src-tauri/native/ScreenRecordingWriter.swift'),
+        *native_sources('Localization', 'SettingsStore', 'RecordingShortcut', 'RecordingRecovery',
+                        'RecordingJoin', 'ScreenRecordingWriter'),
         str(REPO / 'scripts/verify-recovery.swift'), '-o', str(executable))
     capture_fixture = root / 'capture-input.mp4'
     run('ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=30',

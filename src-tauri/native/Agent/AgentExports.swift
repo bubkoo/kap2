@@ -2,8 +2,14 @@ import AVFoundation
 
 @MainActor
 final class AgentExports {
-    private var tasks: [UUID: Task<Void, Never>] = [:]
-    private let history = ExportHistory.shared
+    private let exports: ExportService
+    private let library: RecordingLibrary
+    private var history: ExportHistory { exports.history }
+
+    init(exports: ExportService = .shared, library: RecordingLibrary = .shared) {
+        self.exports = exports
+        self.library = library
+    }
 
     func start(_ id: UUID, options: ControlExportOptions, recordings: RecordingService) throws -> ControlExport {
         if let entry = history.entries.first(where: { $0.id == id }) {
@@ -15,11 +21,11 @@ final class AgentExports {
         guard options.startMS >= 0, options.endMS.map({ $0 > options.startMS }) ?? true else {
             throw ControlFailure("INVALID_RANGE", "The end time must follow a nonnegative start time.")
         }
-        guard tasks.isEmpty else { throw ControlFailure("BUSY", "An agent export is already running.") }
+        guard !exports.hasActiveAutomation else { throw ControlFailure("BUSY", "An agent export is already running.") }
         guard let recording = recordings.recovery.records.values.first(where: {
             $0.automation != nil && $0.assetID == options.assetID
         }), let published = recording.output,
-              let source = try? RecordingLibrary.shared.sourceURL(options.assetID),
+              let source = try? library.sourceURL(options.assetID),
               (try? RecoveryFileStamp(source)) == published.stamp else {
             throw ControlFailure("ASSET_UNAVAILABLE", "The recording asset is unavailable or has changed.")
         }
@@ -28,27 +34,12 @@ final class AgentExports {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let file = directory.appending(path: "Kap2-\(id.uuidString).\(format.fileExtension)")
-        history.begin(id, source: source, output: file, format: format, automation: options,
-                      cancel: { [weak self] in self?.cancel(id) })
-        tasks[id] = Task {
-            defer { tasks[id] = nil }
-            do {
-                let range = try await Self.range(for: source, options: options)
-                try await format.write(source: source, destination: file, range: range, collisions: .fail)
-                history.finish(id, status: .completed)
-            } catch is CancellationError {
-                history.finish(id, status: .canceled)
-            } catch let error as ControlFailure {
-                history.finish(id, status: .failed, detail: error.message, errorCode: error.code)
-            } catch let error as POSIXError where error.code == .EEXIST {
-                history.finish(id, status: .failed, detail: "A file already exists at the export destination.",
-                               errorCode: "DESTINATION_EXISTS")
-            } catch {
-                let canceled = Task.isCancelled
-                history.finish(id, status: canceled ? .canceled : .failed,
-                               detail: canceled ? nil : error.localizedDescription,
-                               errorCode: canceled ? nil : "EXPORT_FAILED")
-            }
+        let job = ExportService.Job(id: id, source: source, destination: file, format: format,
+                                    collisions: .fail, automation: options)
+        exports.start(job, describeFailure: Self.failureDetails) { job, progress in
+            let range = try await Self.range(for: job.source, options: options)
+            let published = try await job.write(source: job.source, range: range, reporting: progress)
+            return ExportService.Output(file: published)
         }
         return try status(id)
     }
@@ -62,10 +53,25 @@ final class AgentExports {
             throw ControlFailure("ASSET_UNAVAILABLE", "The exported file is no longer at its original path.")
         }
         return ControlExport(jobID: id, assetID: options.assetID, state: entry.status.rawValue, format: options.format,
-                             path: completed ? entry.output.path : nil, issue: entry.detail, errorCode: entry.errorCode)
+                             path: completed ? entry.output.path : nil,
+                             issue: entry.status == .exporting ? nil : entry.detail, errorCode: entry.errorCode)
     }
 
-    func cancel(_ id: UUID) { tasks[id]?.cancel() }
+    func cancel(_ id: UUID) {
+        if history.entries.contains(where: { $0.id == id && $0.automation != nil }) {
+            exports.cancel(id)
+        }
+    }
+
+    private static func failureDetails(_ error: any Error, canceled: Bool) -> ExportService.FailureDetails? {
+        if let error = error as? ControlFailure {
+            return .init(message: error.message, code: error.code)
+        }
+        if let error = error as? POSIXError, error.code == .EEXIST {
+            return .init(message: "A file already exists at the export destination.", code: "DESTINATION_EXISTS")
+        }
+        return canceled ? nil : .init(message: error.localizedDescription, code: "EXPORT_FAILED")
+    }
 
     private nonisolated static func range(for source: URL, options: ControlExportOptions) async throws -> CMTimeRange {
         let asset = AVURLAsset(url: source)

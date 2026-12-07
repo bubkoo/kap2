@@ -37,6 +37,8 @@ struct DesktopShortcut {
     static let down = Self("\u{f701}")
     static let left = Self("\u{f702}")
     static let right = Self("\u{f703}")
+    static let home = Self("\u{f729}")
+    static let end = Self("\u{f72b}")
 
     private static let shortcutModifiers: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
 
@@ -51,7 +53,7 @@ struct DesktopShortcut {
         let prefix = symbols.compactMap { modifiers.contains($0.0) ? $0.1 : nil }.joined()
         let names = [" ": L10n.text("shortcut.space"), "\r": "↩", "\u{1b}": "Esc",
                      Self.up.key: "↑", Self.down.key: "↓", Self.left.key: "←", Self.right.key: "→",
-                     "\u{f729}": "Home", "\u{f72b}": "End"]
+                     Self.home.key: "Home", Self.end.key: "End"]
         return prefix + (names[key] ?? key.uppercased())
     }
 
@@ -98,7 +100,7 @@ struct DesktopShortcut {
                                       ("shortcut.timelineZoom", [.zoomIn, .zoomOut, .fit])]),
             ("shortcut.scope.result", [("shortcut.playPause", [.space]), ("common.copyFile", [.copy]),
                                        ("common.open", [.accept]), ("shortcut.cancelOrBack", [.escape])]),
-            ("history.recording.title", [("shortcut.selectRow", rows), ("common.edit", [.accept])]),
+            ("history.recording.title", [("shortcut.selectRow", rows), ("shortcut.playPause", [.space]), ("common.edit", [.accept])]),
             ("history.export.title", [("shortcut.selectRow", rows), ("common.open", [.accept]),
                                      ("common.copyFile", [.copy]), ("common.revealInFinder", [.refresh])]),
             ("recovery.title", [("shortcut.selectRow", rows), ("common.openVideo", [.accept])]),

@@ -4,7 +4,7 @@ import Darwin
 import ImageIO
 import UniformTypeIdentifiers
 
-struct GIFSettings: Sendable {
+struct GIFSettings: Equatable, Sendable {
     var longestSide = 720
     var fps = 12
     var outputSize: ExportSize?
@@ -12,7 +12,7 @@ struct GIFSettings: Sendable {
     var lossy = false
 }
 
-struct ExportSize: Sendable {
+struct ExportSize: Equatable, Sendable {
     let width: Int
     let height: Int
     var size: CGSize { CGSize(width: width, height: height) }
@@ -29,6 +29,31 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
     }
 
     typealias ProgressHandler = @MainActor @Sendable (ProgressUpdate) -> Void
+
+    struct GIFInput: Equatable, Sendable {
+        let source: URL
+        let range: CMTimeRange
+        let settings: GIFSettings
+        var crop: CGRect?
+
+        var supportsTrial: Bool {
+            range.duration.isNumeric && range.duration > .zero && range.duration <= CMTime(seconds: 3, preferredTimescale: 1)
+        }
+    }
+
+    final class PreparedGIF: Sendable {
+        let input: GIFInput
+        let byteCount: Int64
+        fileprivate let file: URL
+
+        fileprivate init(input: GIFInput, file: URL, byteCount: Int64) {
+            self.input = input
+            self.file = file
+            self.byteCount = byteCount
+        }
+
+        deinit { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    }
 
     var title: String {
         switch self {
@@ -66,7 +91,8 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
     @discardableResult
     func write(source: URL, destination: URL, range: CMTimeRange, gifSettings: GIFSettings = GIFSettings(),
                crop: CGRect? = nil, muteAudio: Bool = false, size: ExportSize? = nil, fps: Int? = nil,
-               loops: Bool? = nil, collisions: CollisionPolicy = .replace, progress: ProgressHandler? = nil) async throws -> URL {
+               loops: Bool? = nil, collisions: CollisionPolicy = .replace, preparedGIF: PreparedGIF? = nil,
+               progress: ProgressHandler? = nil) async throws -> URL {
         if collisions != .number { try Self.validateDestination(destination, for: source) }
         let files = FileManager.default
         let staging = destination.deletingLastPathComponent()
@@ -103,9 +129,13 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
             if let size { settings.outputSize = size }
             if let fps { settings.fps = fps }
             if let loops { settings.loops = loops }
-            let count = Self.frameCount(for: range, settings: settings)
-            try await Self.writeGIF(asset: asset, output: output, range: range, settings: settings,
-                                    frameCount: count, frameRanges: [0..<count], crop: crop, progress: progress)
+            let input = GIFInput(source: source, range: range, settings: settings, crop: crop)
+            if let preparedGIF, preparedGIF.input == input, files.fileExists(atPath: preparedGIF.file.path) {
+                await progress?(.finishing)
+                try files.copyItem(at: preparedGIF.file, to: output)
+            } else {
+                try await Self.writeGIF(asset: asset, output: output, input: input, progress: progress)
+            }
         case .av1, .webm, .apng:
             try await writeWithFFmpeg(source: source, output: output, range: range, crop: crop,
                                       size: size, fps: fps, muteAudio: muteAudio, loops: loops ?? true, progress: progress)
@@ -273,49 +303,42 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
         throw canUseSVT ? ExportError.av1EncoderRequired : ExportError.av1Size
     }
 
-    static func estimateGIF(source: URL, range: CMTimeRange, settings: GIFSettings, crop: CGRect? = nil) async throws -> Int64 {
-        let count = frameCount(for: range, settings: settings)
-        let sampleLength = max(1, settings.fps)
-        let frameRanges = count <= sampleLength * 3
-            ? [0..<count]
-            : [0, (count - sampleLength) / 2, count - sampleLength]
-                .map { $0..<($0 + sampleLength) }
-        let sampledCount = frameRanges.reduce(0) { $0 + $1.count }
+    static func prepareShortGIF(_ input: GIFInput, budget: Duration = .seconds(3)) async throws -> PreparedGIF? {
+        guard input.supportsTrial else { return nil }
+        try Task.checkCancellation()
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Kap2-estimate-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("Kap2-gif-trial-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let output = directory.appendingPathComponent("sample.gif")
-        let asset = AVURLAsset(url: source)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        try await writeGIF(asset: asset, output: output, range: range,
-                           settings: settings, frameCount: count, frameRanges: frameRanges, crop: crop, deadline: deadline)
+        var completed = false
+        defer { if !completed { try? FileManager.default.removeItem(at: directory) } }
+        let output = directory.appendingPathComponent("output.gif")
+        do {
+            try await writeGIF(asset: AVURLAsset(url: input.source), output: output, input: input,
+                               deadline: .now.advanced(by: budget))
+        } catch is GIFTrialTimeout { return nil }
         let bytes = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard bytes > 0 else { throw ExportError.cannotWriteGIF }
-        guard sampledCount < count else { return Int64(bytes) }
-
-        // Headers and the first full frame contribute a fixed cost, especially for static clips.
-        let first = directory.appendingPathComponent("first.gif")
-        try await writeGIF(asset: asset, output: first, range: range,
-                           settings: settings, frameCount: count, frameRanges: [0..<1], crop: crop, deadline: deadline)
-        let firstBytes = min(bytes, try first.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-        let variableBytes = Double(bytes - firstBytes) * Double(count - 1) / Double(sampledCount - 1)
-        return Int64(firstBytes) + Int64(variableBytes.rounded())
+        completed = true
+        return PreparedGIF(input: input, file: output, byteCount: Int64(bytes))
     }
 
-    private static func frameCount(for range: CMTimeRange, settings: GIFSettings) -> Int {
-        max(2, Int(ceil(range.duration.seconds * Double(settings.fps))))
-    }
+    private struct GIFTrialTimeout: Error {}
 
     private static func writeGIF(
-        asset: AVURLAsset, output: URL, range: CMTimeRange, settings: GIFSettings,
-        frameCount: Int, frameRanges: [Range<Int>], crop: CGRect?, deadline: ContinuousClock.Instant? = nil,
+        asset: AVURLAsset, output: URL, input: GIFInput, deadline: ContinuousClock.Instant? = nil,
         progress: ProgressHandler? = nil
     ) async throws {
+        let range = input.range
+        let settings = input.settings
+        let frameCount = max(2, Int(ceil(range.duration.seconds * Double(settings.fps))))
         let interval = range.duration.seconds / Double(frameCount)
-        let imageCount = frameRanges.reduce(0) { $0 + $1.count }
-        guard let writer = CGImageDestinationCreateWithURL(output as CFURL, UTType.gif.identifier as CFString, imageCount, nil)
+        func checkBudget() throws {
+            try Task.checkCancellation()
+            if let deadline, ContinuousClock.now >= deadline { throw GIFTrialTimeout() }
+        }
+        try checkBudget()
+        guard let writer = CGImageDestinationCreateWithURL(output as CFURL, UTType.gif.identifier as CFString, frameCount, nil)
         else { throw ExportError.cannotWriteGIF }
         if settings.loops {
             CGImageDestinationSetProperties(writer, [
@@ -323,49 +346,41 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
             ] as CFDictionary)
         }
 
-        let (track, video) = try await composition(asset: asset, crop: crop, size: settings.outputSize, fps: nil,
+        let (track, video) = try await composition(asset: asset, crop: input.crop, size: settings.outputSize, fps: nil,
                                                    maximumSide: settings.longestSide)
         let context = CIContext(options: [.cacheIntermediates: false])
         func time(of index: Int) -> CMTime {
             range.start + CMTime(seconds: Double(index) * interval, preferredTimescale: 60_000)
         }
-        func checkBudget() throws {
-            try Task.checkCancellation()
-            if let deadline, ContinuousClock.now >= deadline { throw ExportError.estimateTimedOut }
-        }
 
         await progress?(.encoding(0))
+        try checkBudget()
+        let start = max(.zero, range.start - video.frameDuration)
+        var reader = try GIFFrameReader(asset: asset, track: track, composition: video,
+                                        range: CMTimeRange(start: start, end: range.end))
+        defer { reader.cancel() }
         var nextUpdate = ContinuousClock.now
-        for frames in frameRanges {
+        for index in 0..<frameCount {
             try checkBudget()
-            // A sequential reader only decodes the keyframe pre-roll once per sampled range.
-            let start = max(.zero, time(of: frames.lowerBound) - video.frameDuration)
-            let end = min(range.end, time(of: frames.upperBound))
-            var reader = try GIFFrameReader(asset: asset, track: track, composition: video,
-                                            range: CMTimeRange(start: start, end: end))
-            defer { reader.cancel() }
-            for index in frames {
-                try checkBudget()
-                let source = CIImage(cvPixelBuffer: try reader.pixelBuffer(at: time(of: index)))
-                let frame = settings.lossy
-                    ? source.applyingFilter("CIColorPosterize", parameters: ["inputLevels": 6])
-                    : source
-                guard let image = context.createCGImage(frame, from: frame.extent) else {
-                    throw ExportError.cannotWriteGIF
-                }
-                // GIF stores delays in centiseconds. Round cumulative boundaries to avoid drift.
-                let delay = ((Double(index + 1) * interval * 100).rounded() -
-                             (Double(index) * interval * 100).rounded()) / 100
-                CGImageDestinationAddImage(writer, image, [
-                    kCGImagePropertyGIFDictionary: [
-                        kCGImagePropertyGIFDelayTime: delay,
-                        kCGImagePropertyGIFUnclampedDelayTime: delay
-                    ]
-                ] as CFDictionary)
-                if let progress, ContinuousClock.now >= nextUpdate {
-                    nextUpdate = .now.advanced(by: .milliseconds(200))
-                    await progress(.encoding(Double(index + 1) / Double(frameCount)))
-                }
+            let source = CIImage(cvPixelBuffer: try reader.pixelBuffer(at: time(of: index)))
+            let frame = settings.lossy
+                ? source.applyingFilter("CIColorPosterize", parameters: ["inputLevels": 6])
+                : source
+            guard let image = context.createCGImage(frame, from: frame.extent) else {
+                throw ExportError.cannotWriteGIF
+            }
+            // GIF stores delays in centiseconds. Round cumulative boundaries to avoid drift.
+            let delay = ((Double(index + 1) * interval * 100).rounded() -
+                         (Double(index) * interval * 100).rounded()) / 100
+            CGImageDestinationAddImage(writer, image, [
+                kCGImagePropertyGIFDictionary: [
+                    kCGImagePropertyGIFDelayTime: delay,
+                    kCGImagePropertyGIFUnclampedDelayTime: delay
+                ]
+            ] as CFDictionary)
+            if let progress, ContinuousClock.now >= nextUpdate {
+                nextUpdate = .now.advanced(by: .milliseconds(200))
+                await progress(.encoding(Double(index + 1) / Double(frameCount)))
             }
         }
         await progress?(.finishing)
@@ -446,7 +461,7 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
     }
 
     private enum ExportError: Kap2DisplayError {
-        case unsupportedVideo, cannotWriteGIF, originalRecording, estimateTimedOut, invalidCrop, ffmpegRequired
+        case unsupportedVideo, cannotWriteGIF, originalRecording, invalidCrop, ffmpegRequired
         case av1EncoderRequired, av1Size
 
         var localizationKey: String {
@@ -454,7 +469,6 @@ enum VideoExport: String, CaseIterable, Codable, Sendable {
             case .originalRecording: "export.error.original"
             case .unsupportedVideo: "export.error.encode"
             case .invalidCrop: "export.error.crop"
-            case .estimateTimedOut: "export.error.estimateTimeout"
             case .cannotWriteGIF: "export.error.gif"
             case .ffmpegRequired: "export.error.ffmpeg"
             case .av1EncoderRequired: "export.error.av1Encoder"

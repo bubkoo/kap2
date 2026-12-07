@@ -2,7 +2,8 @@ import AppKit
 
 @_cdecl("kap2_configure_preferences_titlebar")
 @MainActor
-func kap2ConfigurePreferencesTitlebar(_ pointer: UnsafeMutableRawPointer) {
+func kap2ConfigurePreferencesTitlebar(_ pointer: UnsafeMutableRawPointer,
+                                      _ onSectionChange: @escaping @convention(c) (UnsafePointer<CChar>) -> Void) {
     let window = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
     window.title = L10n.text("preferences.title")
     let frame = window.frame
@@ -15,11 +16,26 @@ func kap2ConfigurePreferencesTitlebar(_ pointer: UnsafeMutableRawPointer) {
     window.toolbarStyle = .unified
     window.toolbar = NSToolbar(identifier: "PreferencesTitlebar")
     window.titlebarSeparatorStyle = .none
+    if #available(macOS 26.0, *) {
+        installPreferencesSidebar(in: window, onSectionChange: onSectionChange)
+    }
 
     window.contentMinSize = minimumContentSize
     window.contentMaxSize = maximumContentSize
     window.setFrame(frame, display: false)
     PreferencesWindowHeight.shared.attach(to: window)
+}
+
+@available(macOS 26.0, *)
+@MainActor
+func configureSidebarWindow(_ window: NSWindow) {
+    window.styleMask.insert(.fullSizeContentView)
+    window.titlebarAppearsTransparent = true
+    // A compact toolbar leaves the traffic lights above the glass pane.
+    window.toolbarStyle = .unified
+    // AppKit draws the window outline and the floating sidebar's active shadow.
+    window.backgroundColor = .windowBackgroundColor
+    window.isOpaque = true
 }
 
 @_cdecl("kap2_resize_preferences")
@@ -73,25 +89,39 @@ private final class PreferencesWindowHeight: NSObject {
 }
 
 @MainActor
-func setCenteredWindowTitle(_ title: String, on window: NSWindow) {
+func setCenteredWindowTitle(_ title: String, on window: NSWindow,
+                            sidebarItem: NSToolbarItem? = nil, trailingItem: NSToolbarItem? = nil) {
     window.title = title
-    if let toolbar = window.toolbar as? CenteredTitleToolbar {
+    let hasActions = sidebarItem != nil || trailingItem != nil
+    if let toolbar = window.toolbar as? CenteredTitleToolbar, !hasActions {
         toolbar.label.stringValue = title
     } else {
         window.titleVisibility = .hidden
         window.toolbarStyle = .unifiedCompact
-        window.toolbar = CenteredTitleToolbar(title)
+        window.toolbar = CenteredTitleToolbar(title, sidebarItem: sidebarItem, trailingItem: trailingItem)
+        if hasActions { window.titlebarSeparatorStyle = .none }
     }
 }
 
 @MainActor
-func makeHistoryWindow(_ title: String) -> HistoryNavigationWindow {
-    let window = HistoryNavigationWindow(contentRect: CGRect(x: 0, y: 0, width: 720, height: 560),
+func makeHistoryWindow(_ title: String, contentSize: NSSize? = nil,
+                       sidebarItem: NSToolbarItem? = nil, trailingItem: NSToolbarItem? = nil) -> HistoryNavigationWindow {
+    let size = contentSize ?? NSSize(width: 720, height: 560)
+    let window = HistoryNavigationWindow(contentRect: CGRect(origin: .zero, size: size),
         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-    setCenteredWindowTitle(title, on: window)
+    setCenteredWindowTitle(title, on: window, sidebarItem: sidebarItem, trailingItem: trailingItem)
     window.minSize = NSSize(width: 600, height: 400)
     window.backgroundColor = .windowBackgroundColor
     window.isReleasedWhenClosed = false
+    if let contentSize {
+        window.setContentSize(contentSize)
+        if let available = NSScreen.main?.visibleFrame {
+            var frame = window.frame
+            frame.size.width = min(frame.width, available.width)
+            frame.size.height = min(frame.height, available.height)
+            if frame != window.frame { window.setFrame(frame, display: false) }
+        }
+    }
     window.center()
     return window
 }
@@ -119,9 +149,13 @@ func historyTimestamp(_ date: Date) -> String {
 @MainActor
 private final class CenteredTitleToolbar: NSToolbar, NSToolbarDelegate {
     private static let titleID = NSToolbarItem.Identifier("WindowTitle")
+    private let sidebarItem: NSToolbarItem?
+    private let trailingItem: NSToolbarItem?
     let label: NSTextField
 
-    init(_ title: String) {
+    init(_ title: String, sidebarItem: NSToolbarItem?, trailingItem: NSToolbarItem?) {
+        self.sidebarItem = sidebarItem
+        self.trailingItem = trailingItem
         label = NSTextField(labelWithString: title)
         super.init(identifier: NSToolbar.Identifier("CenteredWindowTitle"))
         label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
@@ -136,12 +170,27 @@ private final class CenteredTitleToolbar: NSToolbar, NSToolbarDelegate {
 
     required init?(coder: NSCoder) { nil }
 
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [Self.titleID] }
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [Self.titleID] }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        let leading = sidebarItem.map { item -> [NSToolbarItem.Identifier] in
+            if #available(macOS 26.0, *) {
+                // Keep the toggle in the sidebar section of the system toolbar.
+                return [item.itemIdentifier, .sidebarTrackingSeparator, .flexibleSpace]
+            }
+            return [item.itemIdentifier, .flexibleSpace]
+        } ?? []
+        let trailing = trailingItem.map { [NSToolbarItem.Identifier.flexibleSpace, $0.itemIdentifier] } ?? []
+        return leading + [Self.titleID] + trailing
+    }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard identifier == Self.titleID else { return nil }
+        guard identifier == Self.titleID else {
+            return [sidebarItem, trailingItem].compactMap { $0 }.first { $0.itemIdentifier == identifier }
+        }
         let item = NSToolbarItem(itemIdentifier: identifier)
         item.view = label
         item.visibilityPriority = .high

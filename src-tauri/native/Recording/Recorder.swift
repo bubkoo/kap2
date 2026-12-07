@@ -77,38 +77,13 @@ func kap2CanQuit() -> Bool {
     Recorder.shared.canQuit()
 }
 
-@_cdecl("kap2_reopen")
-@MainActor
-func kap2Reopen(_ hasVisibleWindows: Bool) {
-    // A background launch can also send a reopen event.
-    guard NSApp.isActive else { return }
-    let recorder = Recorder.shared
-    if !recorder.reopenMinimizedWindow(), !hasVisibleWindows {
-        recorder.chooseRegion()
-    }
-}
-
-@_cdecl("kap2_restore_menu_bar_mode_if_idle")
-@MainActor
-func kap2RestoreMenuBarModeIfIdle() {
-    guard NSApp.activationPolicy() == .regular else { return }
-    // Wait for the window to leave the screen before checking for other open windows.
-    DispatchQueue.main.async {
-        guard NSApp.activationPolicy() == .regular, NSApp.modalWindow == nil else { return }
-        let hasOpenWindow = NSApp.windows.contains { window in
-            window.isMiniaturized || (window.isVisible && window.canBecomeMain)
-        }
-        if !hasOpenWindow { NSApp.setActivationPolicy(.accessory) }
-    }
-}
-
 @MainActor
 final class Recorder {
     static let shared = Recorder()
 
     var requestExit: (() -> Void)?
 
-    private var editors: [UUID: Editor] = [:]
+    private lazy var editorWindows = EditorWindows { [weak self] urls in self?.importRecordings(urls) }
     private lazy var history = LibraryWindow { [weak self] url in self?.openOriginal(url) }
     let recordings = RecordingService()
     private var recovery: RecordingRecovery { recordings.recovery }
@@ -426,35 +401,10 @@ final class Recorder {
     func openOriginal(_ url: URL, onReady: ((Editor) -> Void)? = nil) {
         dismissPicker()
         do {
-            let entry = try RecordingLibrary.shared.register(url)
-            if let editor = editors[entry.id] {
-                if editor.uses(entry) {
-                    editor.present()
-                    if let onReady { editor.whenReady(onReady) }
-                    return
-                }
-                editor.closeForChangedSource(entry)
-            }
-            let id = entry.id
-            let editor = Editor()
-            editor.onImport = { [weak self] urls in self?.importRecordings(urls) }
-            editor.onClose = { [weak self] in self?.editors.removeValue(forKey: id) }
-            editors[id] = editor
-            editor.showRecording(entry)
-            if let onReady { editor.whenReady(onReady) }
+            try editorWindows.open(url, onReady: onReady)
         } catch {
             showAlert(L10n.text("editor.openError"), detail: L10n.describe(error))
         }
-    }
-
-    func reopenMinimizedWindow() -> Bool {
-        guard NSApp.activationPolicy() == .regular,
-              !NSApp.orderedWindows.contains(where: { $0.canBecomeMain && $0.isVisible }),
-              let window = NSApp.windows.first(where: \.isMiniaturized) else { return false }
-        window.deminiaturize(nil)
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-        return true
     }
 
     func quit() { requestExit?() }

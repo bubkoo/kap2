@@ -17,6 +17,7 @@
 
 :root[data-appearance="light"] { color-scheme: light; }
 :root[data-appearance="dark"] { color-scheme: dark; }
+:root:has(main.native-sidebar) { background: Canvas; }
 
 body { margin: 0; overflow: hidden; }
 
@@ -28,6 +29,8 @@ main {
   display: grid;
   grid-template: var(--settings-titlebar-height) minmax(0, 1fr) / var(--settings-sidebar-width) minmax(0, 1fr);
 }
+
+main.native-sidebar { --settings-sidebar-width: 0px; }
 
 .settings-titlebar {
   grid-area: 1 / 1 / 2 / -1;
@@ -134,6 +137,9 @@ main {
 
 .settings-panels:has(.plugins-panel:not([hidden]) > .plugin-list) { height: 100%; }
 .settings-section { display: grid; gap: 13px; align-content: start; }
+.settings-section > :is(.settings-group, .settings-card) + :is(.settings-group, .settings-card) {
+  margin-block-start: 5px;
+}
 .settings-section.plugins-panel { display: flex; }
 .settings-section[hidden] { display: none; }
 .recording-panel[hidden] {
