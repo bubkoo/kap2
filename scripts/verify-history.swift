@@ -1,6 +1,11 @@
 import AppKit
 
 @main struct VerifyHistory {
+    private struct Catalog: Encodable {
+        let version = 1
+        let entries: [RecordingEntry]
+    }
+
     @MainActor static func main() throws {
         func check(_ condition: Bool, file: StaticString = #file, line: UInt = #line) {
             precondition(condition, file: file, line: line)
@@ -24,10 +29,17 @@ import AppKit
         library.updateSettings(a.id, editsA)
         library.updateSettings(b.id, editsB)
         try library.flush()
+        let legacyEntries = library.recordings.map { entry in
+            var saved = entry
+            saved.backdropPresetID = entry.id == a.id ? "graphite" : "ceramic"
+            return saved
+        }
+        try JSONEncoder().encode(Catalog(entries: legacyEntries)).write(to: stateFile, options: .atomic)
 
         let reloaded = RecordingLibrary(file: stateFile)
         check(reloaded.settings(a.id) == editsA)
         check(reloaded.settings(b.id) == editsB)
+        check(reloaded.recordings.first { $0.id == a.id }?.backdropPresetID == "graphite")
         check(try reloaded.register(first).id == a.id)
         let alias = directory.appending(path: "alias.mp4")
         try files.createSymbolicLink(at: alias, withDestinationURL: first)
@@ -47,11 +59,13 @@ import AppKit
         let afterMove = RecordingLibrary(file: stateFile)
         check(try afterMove.sourceURL(b.id).resolvingSymlinksInPath() == moved.resolvingSymlinksInPath())
         check(afterMove.settings(b.id) == editsB)
+        check(afterMove.recordings.first { $0.id == b.id }?.backdropPresetID == "ceramic")
 
         try Data("replacement with different content".utf8).write(to: first, options: .atomic)
         let replaced = try afterMove.register(first)
         check(replaced.id == a.id)
         check(afterMove.settings(a.id) == EditSettings())
+        check(replaced.backdropPresetID == nil)
         try afterMove.flush()
         try files.removeItem(at: moved)
         do {
@@ -71,5 +85,6 @@ import AppKit
         } catch {}
         check(try Data(contentsOf: broken) == invalid)
         print("PASS per-video edits, restart, deduplication, moved and replaced files, missing file, corrupt-state preservation")
+        print("PASS legacy backdrop IDs remain readable and survive catalog writes and moves")
     }
 }

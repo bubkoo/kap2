@@ -10,7 +10,7 @@ final class ExportResultView: NSView {
     static let minimumSize = CGSize(width: 448, height: 88 + footerHeight + previewGap)
 
     private let previewArea = NSView()
-    private let media = NSView()
+    private let media = PreviewMediaFrame()
     private let video = AVPlayerView()
     private let image = NSImageView()
     private let progress = NSProgressIndicator()
@@ -48,9 +48,6 @@ final class ExportResultView: NSView {
         retry.target = self
         retry.action = #selector(retryExport)
         previewArea.addSubview(media)
-        media.wantsLayer = true
-        media.layer?.cornerRadius = 14
-        media.layer?.masksToBounds = true
         video.controlsStyle = .inline
         video.videoGravity = .resizeAspect
         image.imageScaling = .scaleProportionallyDown
@@ -118,13 +115,12 @@ final class ExportResultView: NSView {
         let buttons = NSStackView(views: [back, spacer, actions, cancel, retry])
         buttons.alignment = .centerY
         buttons.spacing = 8
-        let footer = Kap2SurfaceStack(views: [metadata, buttons])
+        let footer = NSStackView(views: [metadata, buttons])
         footer.orientation = .vertical
         footer.alignment = .leading
         footer.spacing = 8
         let inset: CGFloat = 12
         footer.edgeInsets = NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
-        footer.style(cornerRadius: 16)
 
         for view in [previewArea, footer] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -204,7 +200,7 @@ final class ExportResultView: NSView {
         }
     }
 
-    func show(_ url: URL, format: VideoExport, status message: String? = nil) {
+    func show(_ url: URL, format: VideoExport, status message: String?) {
         hideProgress()
         cancel.isHidden = true
         self.url = url
@@ -251,22 +247,13 @@ final class ExportResultView: NSView {
         if DesktopShortcut.copy.matches(event), url != nil { command = copyFile }
         else if DesktopShortcut.accept.matches(event), url != nil { command = openFile }
         else if DesktopShortcut.space.matches(event), !(window?.firstResponder is NSControl) {
-            if let player = video.player { command = { self.togglePlayback(player) } }
+            if let player = video.player { command = { player.togglePreviewPlayback() } }
             else if animatedImage, image.image != nil { command = { self.image.animates.toggle() } }
             else { command = nil }
         } else { command = nil }
         guard let command else { return false }
         if !event.isARepeat { command() }
         return true
-    }
-
-    private func togglePlayback(_ player: AVPlayer) {
-        if player.rate != 0 { player.pause(); return }
-        if let duration = player.currentItem?.duration.seconds, duration.isFinite,
-           player.currentTime().seconds >= duration - 1.0 / 60_000 {
-            player.seek(to: .zero)
-        }
-        player.play()
     }
 
     func clearPreview() {

@@ -830,6 +830,35 @@ private enum AreaGuides: String, CaseIterable {
     }
 }
 
+@MainActor
+private struct AreaAspectRatio {
+    let title: String
+    let dimensions: (width: Int, height: Int)?
+
+    var value: CGFloat? { dimensions.map { CGFloat($0.width) / CGFloat($0.height) } }
+    var label: String? { dimensions.map { "\($0.width):\($0.height)" } }
+
+    func makeImage() -> NSImage? {
+        guard let value else {
+            return NSImage(systemSymbolName: "crop", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+        }
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            let side = rect.width - 3
+            let width = min(side, side * value)
+            let height = width / value
+            let shape = NSRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
+            let outline = NSBezierPath(roundedRect: shape, xRadius: 2, yRadius: 2)
+            outline.lineWidth = 1.2
+            NSColor.black.setStroke()
+            outline.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
 private final class AreaControls: NSStackView {
     enum Field: Int, CaseIterable {
         case width, height, x, y
@@ -861,8 +890,16 @@ private final class AreaControls: NSStackView {
         return input
     }
     private var values = ["", "", "", ""]
-    private let aspectRatios: [CGFloat?] = [nil, 16.0 / 9, 4.0 / 3, 1, 9.0 / 16, 3.0 / 4]
-    var ratio: CGFloat? { aspectRatios[max(0, ratios.indexOfSelectedItem)] }
+    private let aspectRatios = [
+        AreaAspectRatio(title: L10n.text("area.freeform"), dimensions: nil),
+        AreaAspectRatio(title: L10n.text("area.ratio.widescreen"), dimensions: (16, 9)),
+        AreaAspectRatio(title: L10n.text("area.ratio.landscape"), dimensions: (4, 3)),
+        AreaAspectRatio(title: L10n.text("area.ratio.square"), dimensions: (1, 1)),
+        AreaAspectRatio(title: L10n.text("area.ratio.story"), dimensions: (9, 16)),
+        AreaAspectRatio(title: L10n.text("area.ratio.portrait"), dimensions: (3, 4))
+    ]
+    private var selectedRatio: AreaAspectRatio { aspectRatios[max(0, ratios.indexOfSelectedItem)] }
+    var ratio: CGFloat? { selectedRatio.value }
     var guides: AreaGuides {
         guard let value = guidePicker.selectedItem?.representedObject as? String else { return .grid }
         return AreaGuides(rawValue: value) ?? .grid
@@ -873,7 +910,7 @@ private final class AreaControls: NSStackView {
         orientation = .vertical
         alignment = .leading
         spacing = 8
-        ratios.addItems(withTitles: [L10n.text("area.freeform"), "16:9", "4:3", "1:1", "9:16", "3:4"])
+        configureRatioMenu()
         ratios.setAccessibilityLabel(L10n.text("area.aspectRatio"))
         ratios.target = self
         ratios.action = #selector(ratioChanged)
@@ -917,7 +954,39 @@ private final class AreaControls: NSStackView {
 
     required init?(coder: NSCoder) { nil }
 
-    func resetRatio() { ratios.selectItem(at: 0) }
+    func resetRatio() {
+        ratios.selectItem(at: 0)
+        updateRatioTitle()
+    }
+
+    private func configureRatioMenu() {
+        let font = NSFont.menuFont(ofSize: 0)
+        let fontAttributes: [NSAttributedString.Key: Any] = [.font: font]
+        let titleWidth = aspectRatios.map { ($0.title as NSString).size(withAttributes: fontAttributes).width }.max() ?? 0
+        let labelWidth = aspectRatios.compactMap(\.label).map { ($0 as NSString).size(withAttributes: fontAttributes).width }.max() ?? 0
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: ceil(titleWidth + labelWidth + 18), options: [:])]
+
+        ratios.addItems(withTitles: aspectRatios.map(\.title))
+        for (preset, item) in zip(aspectRatios, ratios.itemArray) {
+            item.image = preset.makeImage()
+            if let label = preset.label {
+                let text = NSMutableAttributedString(string: "\(preset.title)\t\(label)",
+                    attributes: [.font: font, .paragraphStyle: paragraph])
+                text.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor,
+                    range: NSRange(location: text.length - label.utf16.count, length: label.utf16.count))
+                item.attributedTitle = text
+            }
+        }
+        ratios.usesItemFromMenu = false
+        updateRatioTitle()
+    }
+
+    private func updateRatioTitle() {
+        let preset = selectedRatio
+        (ratios.cell as? NSPopUpButtonCell)?.menuItem = NSMenuItem(title: preset.label ?? preset.title,
+                                                                 action: nil, keyEquivalent: "")
+    }
 
     func setRecentTitles(_ titles: [String]) {
         recent.isEnabled = !titles.isEmpty
@@ -962,7 +1031,10 @@ private final class AreaControls: NSStackView {
         return row
     }
 
-    @objc private func ratioChanged() { onRatioChanged?() }
+    @objc private func ratioChanged() {
+        updateRatioTitle()
+        onRatioChanged?()
+    }
     @objc private func pickRecent(_ sender: NSMenuItem) { onRecent?(sender.tag) }
 
     @objc private func guidesChanged() {

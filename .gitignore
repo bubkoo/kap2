@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 /src-tauri/resources/localizations/
+/scripts/__pycache__/
 
 # Editor directories and files
 .vscode/*

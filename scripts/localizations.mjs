@@ -1,6 +1,6 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
-import { resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = new URL("../", import.meta.url);
 const sources = new URL("src/locales/", root);
@@ -51,10 +51,16 @@ for (const key of Object.values(infoKeys)) {
 function requireMessage(key, source) {
   if (!Object.hasOwn(english, key)) throw new Error(`${source}: unknown message ${key}`);
 }
-const native = new URL("src-tauri/native/", root);
-for (const file of (await readdir(native)).filter((file) => file.endsWith(".swift"))) {
-  const source = await readFile(new URL(file, native), "utf8");
-  for (const match of source.matchAll(/\bL10n\.(?:text|englishText|Message)\("([^"]+)"/g)) requireMessage(match[1], file);
+const native = fileURLToPath(new URL("src-tauri/native/", root));
+const swiftFiles = (await readdir(native, { recursive: true, withFileTypes: true }))
+  .filter((entry) => entry.isFile() && entry.name.endsWith(".swift"))
+  .map((entry) => join(entry.parentPath, entry.name))
+  .sort();
+for (const file of swiftFiles) {
+  const source = await readFile(file, "utf8");
+  for (const match of source.matchAll(/\bL10n\.(?:text|englishText|Message)\("([^"]+)"/g)) {
+    requireMessage(match[1], relative(native, file));
+  }
 }
 const host = await readFile(new URL("src-tauri/resources/kap-plugin-host.cjs", root), "utf8");
 for (const match of host.matchAll(/\bhostError\('([^']+)'/g)) requireMessage(`plugins.host.${match[1]}`, "Kap plugin host");

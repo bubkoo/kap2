@@ -57,7 +57,7 @@ struct VerifyExport {
         try await verifyShortGIF(source: source, destination: directory.appending(path: "short.gif"), start: 1)
         let longGOP = directory.appending(path: "long-gop.mp4")
         try await verifyShortGIF(source: longGOP, destination: directory.appending(path: "late.gif"), start: 11)
-        try await verifySampledGIF(source: longGOP, destination: directory.appending(path: "sampled.gif"))
+        try await verifyLongGIF(source: longGOP, destination: directory.appending(path: "long.gif"))
 
         let destination = directory.appending(path: "existing.webm")
         let previous = Data("Existing export".utf8)
@@ -118,17 +118,37 @@ struct VerifyExport {
     static func verifyShortGIF(source: URL, destination: URL, start: Int64) async throws {
         let range = CMTimeRange(start: CMTime(value: start, timescale: 1), duration: CMTime(value: 5, timescale: 2))
         let settings = GIFSettings(fps: 30, outputSize: ExportSize(width: 128, height: 72), loops: false)
-        let estimate = try await VideoExport.estimateGIF(source: source, range: range, settings: settings)
+        let input = VideoExport.GIFInput(source: source, range: range, settings: settings)
+        let timedOut = try await VideoExport.prepareShortGIF(input, budget: .zero)
+        precondition(timedOut == nil, "A timed-out trial returned a size")
+        guard let prepared = try await VideoExport.prepareShortGIF(input) else { fatalError("The short GIF trial did not finish") }
         var updates: [VideoExport.ProgressUpdate] = []
         try await VideoExport.gif.write(source: source, destination: destination, range: range, gifSettings: settings) {
             updates.append($0)
         }
         verifyProgress(updates, needsIntermediateUpdate: true)
         let actual = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        precondition(estimate == Int64(actual), "The GIF estimate was \(estimate) bytes, exported \(actual) bytes")
+        precondition(prepared.byteCount == Int64(actual), "The prepared GIF was \(prepared.byteCount) bytes, exported \(actual) bytes")
         guard let gif = CGImageSourceCreateWithURL(destination as CFURL, nil) else { fatalError("Could not open GIF") }
         precondition(CGImageSourceGetCount(gif) == 75, "The 2.5-second GIF dropped frames")
-        print("PASS GIF at \(start)s reported progress and estimated all 75 frames (\(actual) bytes)")
+
+        updates.removeAll()
+        let reused = try await VideoExport.gif.write(source: source, destination: destination, range: range,
+                                                     gifSettings: settings, collisions: .number, preparedGIF: prepared) {
+            updates.append($0)
+        }
+        precondition(updates == [.finishing] && reused != destination, "The completed trial was encoded again or overwritten")
+        let reusedData = try Data(contentsOf: reused)
+        let exportedData = try Data(contentsOf: destination)
+        precondition(reusedData == exportedData, "The published trial differed from a normal export")
+
+        updates.removeAll()
+        try await VideoExport.gif.write(source: source, destination: reused, range: range, gifSettings: settings,
+                                        fps: 12, preparedGIF: prepared) { updates.append($0) }
+        verifyProgress(updates)
+        guard let changed = CGImageSourceCreateWithURL(reused as CFURL, nil) else { fatalError("Could not decode the updated GIF") }
+        precondition(CGImageSourceGetCount(changed) == 30, "A different frame rate reused the old trial")
+        print("PASS GIF at \(start)s measured all 75 frames (\(actual) bytes), published the trial, and re-encoded after an FPS change")
     }
 
     static func verifyProgress(_ updates: [VideoExport.ProgressUpdate], needsIntermediateUpdate: Bool = false) {
@@ -147,20 +167,20 @@ struct VerifyExport {
         }
     }
 
-    static func verifySampledGIF(source: URL, destination: URL) async throws {
+    static func verifyLongGIF(source: URL, destination: URL) async throws {
         let range = CMTimeRange(start: CMTime(value: 7, timescale: 2), duration: CMTime(value: 8, timescale: 1))
         let settings = GIFSettings(fps: 12, outputSize: ExportSize(width: 160, height: 90), loops: true, lossy: true)
         let crop = CGRect(x: 160, y: 96, width: 640, height: 360)
-        let estimate = try await VideoExport.estimateGIF(source: source, range: range, settings: settings, crop: crop)
+        let prepared = try await VideoExport.prepareShortGIF(.init(source: source, range: range, settings: settings, crop: crop))
+        precondition(prepared == nil, "A long GIF started a trial")
         try await VideoExport.gif.write(source: source, destination: destination, range: range,
                                         gifSettings: settings, crop: crop)
         let actual = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-        precondition(estimate > 0 && actual > 0 && Double(abs(estimate - Int64(actual))) / Double(actual) < 0.15,
-                     "The representative GIF estimate was \(estimate) bytes, exported \(actual) bytes")
+        precondition(actual > 0, "The long GIF had no output bytes")
         guard let gif = CGImageSourceCreateWithURL(destination as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(gif, 0, nil) else { fatalError("Could not decode GIF") }
         precondition(CGImageSourceGetCount(gif) == 96 && image.width == 160 && image.height == 90,
                      "The cropped GIF changed frame count or output dimensions")
-        print("PASS the sampled GIF estimate was \(estimate) bytes for a \(actual)-byte cropped export")
+        print("PASS a long cropped GIF skipped the trial and exported all 96 frames (\(actual) bytes)")
     }
 }

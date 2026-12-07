@@ -30,9 +30,10 @@ function requestPlugin<T>(request: Request) {
 
 const displayName = (name: string) => name.replace(/^kap-/, "");
 
-export default function PluginPreferences({ active, navigation }: {
+export default function PluginPreferences({ active, navigation, accessibility }: {
   active: boolean;
   navigation?: PluginNavigation;
+  accessibility: Pick<React.AriaAttributes, "aria-label" | "aria-labelledby"> & { role?: string };
 }) {
   const t = useText();
   const [view, setView] = useState<"discover" | "installed">("discover");
@@ -154,8 +155,8 @@ export default function PluginPreferences({ active, navigation }: {
   const error = snapshot?.issue ?? (status?.error ? status.text : "");
   const showStatus = busy || (status?.error ? "" : status?.text);
 
-  return <section className="settings-section plugins-panel" id="preferences-panel-plugins" role="tabpanel"
-    aria-labelledby="preferences-tab-plugins" hidden={!active}>
+  return <section className="settings-section plugins-panel" id="preferences-panel-plugins"
+    {...accessibility} hidden={!active}>
     {!page && <>
       <div className="plugin-navigation">
         <div className="segments plugin-views" role="group" aria-label={t("plugins.lists")}>

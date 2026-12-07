@@ -44,7 +44,7 @@ const sections = [
   { value: "plugins", label: "preferences.plugins" },
 ] as const;
 
-function usePreference<T>(command: string, event: string, onError: () => void) {
+function usePreference<T>(command: string, event: string, onError: () => void, onChange?: () => void) {
   const [value, setValue] = useState<T>();
 
   useEffect(() => {
@@ -52,7 +52,10 @@ function usePreference<T>(command: string, event: string, onError: () => void) {
     let receivedChange = false;
     const subscription = listen<T>(event, ({ payload }) => {
       receivedChange = true;
-      if (mounted) setValue(payload);
+      if (mounted) {
+        setValue(payload);
+        onChange?.();
+      }
     });
     subscription.then(() => invoke<T>(command))
       .then((initial) => {
@@ -65,7 +68,7 @@ function usePreference<T>(command: string, event: string, onError: () => void) {
       mounted = false;
       void subscription.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [command, event, onError]);
+  }, [command, event, onError, onChange]);
 
   return value;
 }
@@ -93,7 +96,7 @@ function Toggle({ title, description, enabled, disabled, onChange }: {
 }
 
 export default function App() {
-  const [section, setSection] = useState<Section>("general");
+  const [webSection, setWebSection] = useState<Section>("general");
   const [pluginNavigation, setPluginNavigation] = useState<PluginNavigation>();
   const [error, setError] = useState<{ key: MessageKey } | { message: string }>();
   const [options, setOptions] = useState<AppOptions>();
@@ -104,8 +107,13 @@ export default function App() {
   const viewportRef = useRef<HTMLDivElement>(null);
   const recordingPanelRef = useRef<HTMLElement>(null);
   const reportPreferenceError = useCallback(() => setError({ key: "preferences.error.load" }), []);
+  const clearPreferenceError = useCallback(() => setError(undefined), []);
   const appearance = usePreference<Appearance>("appearance_preference", "appearance-changed", reportPreferenceError);
   const sources = usePreference<number>("audio_preferences", "audio-preferences-changed", reportPreferenceError);
+  const nativeSection = usePreference<Section | null>("preferences_sidebar_section", "preferences-section-changed",
+    reportPreferenceError, clearPreferenceError);
+  const hasNativeSidebar = nativeSection != null;
+  const section = nativeSection ?? webSection;
 
   useLayoutEffect(() => {
     viewportRef.current?.scrollTo(0, 0);
@@ -170,7 +178,7 @@ export default function App() {
       try {
         const request = await invoke<PluginNavigation | null>("take_plugin_navigation");
         if (mounted && request) {
-          setSection("plugins");
+          setWebSection("plugins");
           setError(undefined);
           setPluginNavigation(request);
         }
@@ -203,8 +211,8 @@ export default function App() {
   }
 
   function selectSection(next: Section) {
-    setSection(next);
-    setError(undefined);
+    setWebSection(next);
+    clearPreferenceError();
   }
 
   function moveTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -231,13 +239,18 @@ export default function App() {
 
   if (isTauri() && !ready) return null;
 
+  function panelAccessibility(value: Section, label: MessageKey) {
+    return hasNativeSidebar ? { "aria-label": t(label) }
+      : { role: "tabpanel", "aria-labelledby": `preferences-tab-${value}` };
+  }
+
   return (
     <AppLanguage.Provider value={language}>
-    <main>
+    <main className={hasNativeSidebar ? "native-sidebar" : undefined}>
       <header className="settings-titlebar" data-tauri-drag-region="deep">
         <h1>{t("preferences.title")}</h1>
       </header>
-      <div className="settings-navigation" role="tablist" aria-orientation="vertical" aria-label={t("preferences.sections")}>
+      {!hasNativeSidebar && <div className="settings-navigation" role="tablist" aria-orientation="vertical" aria-label={t("preferences.sections")}>
         {sections.map(({ value, label }, index) => (
           <button className="settings-tab" type="button" key={value} id={`preferences-tab-${value}`} role="tab"
             aria-selected={section === value} aria-controls={`preferences-panel-${value}`} tabIndex={section === value ? 0 : -1}
@@ -246,12 +259,12 @@ export default function App() {
             {t(label)}
           </button>
         ))}
-      </div>
+      </div>}
       <div className="settings-content" ref={viewportRef}>
       <div className="settings-panels">
       {error && <p className="preferences-error" role="alert">{"key" in error ? t(error.key) : error.message}</p>}
-      <section className="settings-section recording-panel" role="tabpanel" id="preferences-panel-recording"
-        ref={recordingPanelRef} aria-labelledby="preferences-tab-recording" hidden={section !== "recording"}
+      <section className="settings-section recording-panel" id="preferences-panel-recording"
+        {...panelAccessibility("recording", "preferences.recording")} ref={recordingPanelRef} hidden={section !== "recording"}
         inert={section !== "recording"}>
         <Group title={t("preferences.capture")}>
           <Toggle title={t("recording.countdown")} description={t("preferences.countdown.hint")}
@@ -293,8 +306,8 @@ export default function App() {
           <button onClick={() => void perform("show_recovery")}>{t("recovery.shortTitle")}</button>
         </div>
       </section>
-      <section className="settings-section" role="tabpanel" id="preferences-panel-export"
-        aria-labelledby="preferences-tab-export" hidden={section !== "export"}>
+      <section className="settings-section" id="preferences-panel-export"
+        {...panelAccessibility("export", "preferences.export")} hidden={section !== "export"}>
         <Group title={t("preferences.exportDefaults")}>
           <Toggle title={t("preferences.loopExports")} description={t("preferences.loopExports.hint")}
             enabled={options?.loopExports ?? true} disabled={!options}
@@ -312,8 +325,8 @@ export default function App() {
         </Group>
         <button className="history-button" onClick={() => action("exports")}>{t("history.export.title")}</button>
       </section>
-      <section className="settings-section" role="tabpanel" id="preferences-panel-general"
-        aria-labelledby="preferences-tab-general" hidden={section !== "general"}>
+      <section className="settings-section" id="preferences-panel-general"
+        {...panelAccessibility("general", "preferences.general")} hidden={section !== "general"}>
         <div className="settings-card">
           <div className="option-row">
             <span className="option-label">{t("preferences.appearance")}</span>
@@ -389,7 +402,8 @@ export default function App() {
           {options?.loginStatus === "unavailable" && <p className="option-note">{t("preferences.loginUnavailable")}</p>}
         </div>
       </section>
-      <PluginPreferences active={section === "plugins"} navigation={pluginNavigation} />
+      <PluginPreferences active={section === "plugins"} navigation={pluginNavigation}
+        accessibility={panelAccessibility("plugins", "preferences.plugins")} />
       </div>
       </div>
     </main>

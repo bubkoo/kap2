@@ -83,9 +83,7 @@ final class RecoveryWindow: NSWindowController {
     required init?(coder: NSCoder) { nil }
 
     func present() {
-        showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        if let window { presentDockWindow(window) }
         reload()
     }
 

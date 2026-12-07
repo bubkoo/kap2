@@ -3,7 +3,7 @@ import AVFoundation
 
 @MainActor
 final class EditorTimeline: NSView {
-    private static let rulerHeight: CGFloat = 26
+    private static let rulerHeight: CGFloat = 23
     private static let lowerInset: CGFloat = 10
     private static let trimHandleWidth: CGFloat = 10
     private static let trimHandleHitWidth: CGFloat = 12
@@ -39,6 +39,7 @@ final class EditorTimeline: NSView {
         case began
         case ended(preservingPlayhead: Bool)
         case seekCompleted
+        case trimCompleted
     }
 
     var onEdit: ((_ rangeChanged: Bool, _ playheadMoved: Bool) -> Void)?
@@ -63,6 +64,10 @@ final class EditorTimeline: NSView {
     var end: Double { selection.end }
     var position: Double { selection.position }
     var isDragging: Bool { drag != nil }
+    var draggedHandle: TimelineHandle? {
+        guard case let .handle(handle, _)? = drag?.target else { return nil }
+        return handle
+    }
     var canZoomIn: Bool { selection.duration > 0 && projection.zoom < TimelineProjection.maximumZoom }
     var canZoomOut: Bool { selection.duration > 0 && projection.zoom > 1 }
     var canUndoTrim: Bool { !isDragging && editHistory.canUndo }
@@ -184,7 +189,7 @@ final class EditorTimeline: NSView {
         guard bounds.width > TimelineProjection.inset * 2,
               let context = NSGraphicsContext.current?.cgContext else { return }
         let strip = filmRect
-        NSColor.white.withAlphaComponent(0.08).setFill()
+        NSColor(srgbRed: 0.10, green: 0.11, blue: 0.13, alpha: 1).setFill()
         NSBezierPath(roundedRect: strip, xRadius: 6, yRadius: 6).fill()
         guard selection.duration > 0 else { return }
 
@@ -214,21 +219,31 @@ final class EditorTimeline: NSView {
         context.restoreGState()
 
         drawTrimFrame(in: strip, context: context)
-        drawRuler()
-
         let playhead = projection.x(for: position)
         if playhead >= strip.minX && playhead <= strip.maxX {
+            let scale = window?.backingScaleFactor ?? 1
+            let originX = ((playhead - 0.5) * scale).rounded() / scale
+            let top = bounds.maxY - 0.5
+            let base = strip.minY - 1
+            let stem = CGRect(x: originX, y: base, width: 1, height: top - 5 - base)
+            let marker = NSBezierPath()
+            marker.move(to: CGPoint(x: stem.midX - 4.5, y: top))
+            marker.line(to: CGPoint(x: stem.midX + 4.5, y: top))
+            marker.line(to: CGPoint(x: stem.midX + 4.5, y: top - 3))
+            marker.line(to: CGPoint(x: stem.midX, y: top - 7))
+            marker.line(to: CGPoint(x: stem.midX - 4.5, y: top - 3))
+            marker.close()
+            NSColor.black.withAlphaComponent(0.55).setFill()
+            stem.insetBy(dx: -0.5, dy: 0).fill()
+            NSColor.black.withAlphaComponent(0.55).setStroke()
+            marker.lineWidth = 1
+            marker.lineJoinStyle = .round
+            marker.stroke()
             NSColor.white.setFill()
-            CGRect(x: playhead - 0.5, y: strip.minY - 1, width: 1, height: strip.height + 7).fill()
-            let cap = NSBezierPath()
-            cap.move(to: CGPoint(x: playhead, y: strip.maxY + 1))
-            cap.line(to: CGPoint(x: playhead - 4.5, y: strip.maxY + 5))
-            cap.line(to: CGPoint(x: playhead - 4.5, y: strip.maxY + 8))
-            cap.line(to: CGPoint(x: playhead + 4.5, y: strip.maxY + 8))
-            cap.line(to: CGPoint(x: playhead + 4.5, y: strip.maxY + 5))
-            cap.close()
-            cap.fill()
+            stem.fill()
+            marker.fill()
         }
+        drawRuler()
     }
 
     private func drawTrimFrame(in strip: CGRect, context: CGContext) {
@@ -289,7 +304,7 @@ final class EditorTimeline: NSView {
     private func drawRuler() {
         let interval = projection.majorTickInterval(frameDuration: selection.frameDuration)
         let strip = filmRect
-        let labelY = strip.maxY + 9
+        let labelY = strip.maxY + 3
         let first = Int(ceil(projection.time(at: strip.minX) / interval))
         let last = Int(floor(projection.time(at: strip.maxX) / interval))
         let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
@@ -297,7 +312,7 @@ final class EditorTimeline: NSView {
         let tickHeight = ceil(font.capHeight)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.69)
+            .foregroundColor: EditorTimelinePalette.rulerLabels
         ]
         let reachesEnd = projection.x(for: selection.duration) <= strip.maxX + 0.001
         let endLabel = VideoTimecode.format(selection.duration, frameRate: frameRate) as NSString
@@ -313,7 +328,7 @@ final class EditorTimeline: NSView {
             guard x + 1 <= limit else { break }
             let name = VideoTimecode.format(time, frameRate: frameRate) as NSString
             let width = name.size(withAttributes: attributes).width
-            NSColor.white.withAlphaComponent(0.24).setFill()
+            EditorTimelinePalette.rulerTicks.setFill()
             CGRect(x: x, y: tickY, width: 1, height: tickHeight).fill()
             if x + width + 4 < limit {
                 name.draw(at: CGPoint(x: x + 4, y: labelY), withAttributes: attributes)
@@ -322,7 +337,8 @@ final class EditorTimeline: NSView {
     }
 
     private func playheadRect(at x: CGFloat) -> CGRect {
-        CGRect(x: x - 6, y: filmRect.minY - 2, width: 12, height: filmRect.height + 15).intersection(bounds)
+        let base = filmRect.minY - 2
+        return CGRect(x: x - 6, y: base, width: 12, height: bounds.maxY - base).intersection(bounds)
     }
 
     private func pointerTarget(at point: CGPoint, modifiers: NSEvent.ModifierFlags) -> PointerTarget? {
@@ -338,7 +354,7 @@ final class EditorTimeline: NSView {
 
         let playhead = projection.x(for: position)
         let onPlayhead = playhead >= strip.minX && playhead <= strip.maxX
-            && abs(point.x - playhead) <= 6 && point.y <= strip.maxY + 8
+            && abs(point.x - playhead) <= 6
         return .seek(onPlayhead: onPlayhead)
     }
 
@@ -475,9 +491,12 @@ final class EditorTimeline: NSView {
         }
         self.drag = nil
         if rangeChanged { commitRange(previous: drag.original.trimRange) }
-        if case .handle(.playhead, _) = drag.target {
+        switch drag.target {
+        case .handle(.playhead, _):
             onInteraction?(commitsSeek ? .seekCompleted : .ended(preservingPlayhead: false))
-        } else {
+        case .handle:
+            onInteraction?(.trimCompleted)
+        case .range:
             onInteraction?(.ended(preservingPlayhead: selection.position == drag.original.position))
         }
     }

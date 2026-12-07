@@ -40,18 +40,41 @@ class HistoryRow: Kap2SurfaceStack {
 }
 
 @MainActor
+private final class HistoryScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        // Keep the card viewport centered with space for the native scroller at the edge.
+        let inset = min(HistoryTable.cardInset, bounds.width / 2)
+        var viewport = contentView.frame
+        viewport.origin.x = bounds.minX + inset
+        viewport.size.width = bounds.width - 2 * inset
+        if contentView.frame != viewport { contentView.frame = viewport }
+    }
+}
+
+@MainActor
 final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
-    private let scroll = NSScrollView()
+    static let cardInset = max(NSScroller.scrollerWidth(for: .regular, scrollerStyle: .overlay),
+                               NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)) + 6
+
+    private let scroll = HistoryScrollView()
     private let table = NSTableView()
     private let message = NSTextField(wrappingLabelWithString: L10n.text("common.loading"))
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("HistoryEntry"))
+    private let selectsFirstRow: Bool
+    private let rowAspectRatio: CGFloat?
     private var ids: [UUID] = []
+    private var reloading = false
     private var viewportUpdatePending = false
     var bindRow: ((UUID, HistoryRow?) -> HistoryRow?)?
     var onVisibleRows: (([UUID]) -> Void)?
+    var onSelectionChange: (() -> Void)?
     var onShortcut: ((UUID, NSEvent) -> Bool)?
 
-    init(rowHeight: CGFloat, spacing: CGFloat, topInset: CGFloat) {
+    init(rowHeight: CGFloat, spacing: CGFloat, topInset: CGFloat, selectsFirstRow: Bool = false,
+         rowAspectRatio: CGFloat? = nil, scrollerSize: NSControl.ControlSize = .regular) {
+        self.selectsFirstRow = selectsFirstRow
+        self.rowAspectRatio = rowAspectRatio
         super.init(frame: .zero)
         table.headerView = nil
         table.style = .plain
@@ -70,7 +93,7 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        scroll.scrollerStyle = .overlay
+        scroll.verticalScroller?.controlSize = scrollerSize
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.isHidden = true
         message.textColor = .secondaryLabelColor
@@ -83,9 +106,9 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor, constant: topInset),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-            message.leadingAnchor.constraint(equalTo: leadingAnchor),
-            message.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            message.topAnchor.constraint(equalTo: scroll.topAnchor)
+            message.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.cardInset),
+            message.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.cardInset),
+            message.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor, constant: topInset)
         ])
         NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged),
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
@@ -93,13 +116,25 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     required init?(coder: NSCoder) { nil }
 
+    override func layout() {
+        super.layout()
+        guard let rowAspectRatio else { return }
+        let height = (bounds.width - 2 * Self.cardInset) / rowAspectRatio
+        if height > 0, height != table.rowHeight { table.rowHeight = height }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        viewportChanged()
+    }
+
     private var visibleRows: Range<Int> {
         let range = table.rows(in: scroll.documentVisibleRect)
         guard range.location != NSNotFound, range.location < ids.count else { return 0..<0 }
         return range.location..<min(ids.count, range.location + range.length)
     }
 
-    private var selectedID: UUID? { ids.indices.contains(table.selectedRow) ? ids[table.selectedRow] : nil }
+    var selectedID: UUID? { ids.indices.contains(table.selectedRow) ? ids[table.selectedRow] : nil }
 
     func showLoading() {
         scroll.isHidden = true
@@ -113,10 +148,12 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
             let top = visibleRows.first
             let anchor = top.map { ids[$0] }
             let offset = top.map { scroll.documentVisibleRect.minY - table.rect(ofRow: $0).minY } ?? 0
+            reloading = true
             ids = newIDs
             table.reloadData()
             table.deselectAll(nil)
-            if let selection, let row = ids.firstIndex(of: selection) { select(row) }
+            let row = selection.flatMap { ids.firstIndex(of: $0) } ?? (selectsFirstRow ? ids.indices.first : nil)
+            if let row { select(row) }
             if let top, !ids.isEmpty {
                 let row = anchor.flatMap { ids.firstIndex(of: $0) } ?? min(top, ids.count - 1)
                 let rect = CGRect(origin: CGPoint(x: 0, y: table.rect(ofRow: row).minY + offset),
@@ -124,6 +161,7 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(rect).origin)
                 scroll.reflectScrolledClipView(scroll.contentView)
             }
+            reloading = false
         } else {
             refreshVisibleRows()
         }
@@ -154,7 +192,7 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             viewportUpdatePending = false
-            onVisibleRows?(scroll.isHidden ? [] : visibleRows.map { ids[$0] })
+            onVisibleRows?(window == nil || scroll.isHiddenOrHasHiddenAncestor ? [] : visibleRows.map { ids[$0] })
         }
     }
 
@@ -174,6 +212,10 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 cell.isSelected = self.table.selectedRow == row
             }
         }
+        if !reloading {
+            onSelectionChange?()
+            viewportChanged()
+        }
     }
 
     private func select(_ row: Int) {
@@ -181,7 +223,7 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func select(at point: NSPoint) {
-        guard !scroll.isHidden else { return }
+        guard !scroll.isHiddenOrHasHiddenAncestor else { return }
         let location = table.convert(point, from: nil)
         guard table.visibleRect.contains(location) else { return }
         let row = table.row(at: location)
@@ -189,10 +231,10 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func handleShortcut(_ event: NSEvent) -> Bool {
-        guard !scroll.isHidden else { return false }
+        guard !isHidden, !scroll.isHidden else { return false }
         let up = DesktopShortcut.up.matches(event)
         if up || DesktopShortcut.down.matches(event) {
-            guard !ids.isEmpty else { return false }
+            guard !ids.isEmpty, !scroll.isHiddenOrHasHiddenAncestor else { return false }
             let current = selectedID == nil ? (up ? ids.count : -1) : table.selectedRow
             let next = min(ids.count - 1, max(0, current + (up ? -1 : 1)))
             window?.makeFirstResponder(table)
@@ -225,6 +267,7 @@ final class HistoryNavigationWindow: ShortcutWindow {
     }
 
     override func handleShortcut(_ event: NSEvent) -> Bool {
+        if super.handleShortcut(event) { return true }
         let up = DesktopShortcut.up.matches(event)
         if up || DesktopShortcut.down.matches(event) {
             if let historyTable { return historyTable.handleShortcut(event) }
