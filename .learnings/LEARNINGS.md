@@ -1944,3 +1944,23 @@ An 8 pt table intercell spacing puts the first thumbnail 4 pt below the scroll c
 - Source: Recording History window geometry and playback checks on macOS 26.5.2
 - Related Files: [Recording History](../src-tauri/native/History/LibraryWindow.swift), [Desktop verification](../scripts/verify-window-flow.swift)
 - Pattern-Key: kap2-align-history-preview-to-resting-thumbnail
+
+## [LRN-20261207-001] best_practice
+
+**Logged**: 2026-12-07
+**Priority**: medium
+**Status**: resolved
+**Area**: Kap2 worktree cleanup
+
+### Summary
+
+Verify committed files and save unique build artifacts before reclaiming checkout caches.
+
+### Details
+
+A nearly full volume prevented Codex from creating the thread writer lock needed for handoff. After comparing committed blobs with the original worktrees and verifying a Git bundle, move local installer backups and signed bundles to the recovery directory. Removing only regenerable Rust and Swift build caches restored enough space for the handoff to report its actual remaining blocker, a pending composer draft. A fast-forward can bring the complete version to the primary checkout while the originating chat still has its own checkout binding.
+
+### Metadata
+
+- Source: Git blob verification, a recoverable Git bundle, and Codex archive and handoff results
+- Pattern-Key: kap2-worktree-cleanup-recoverability-and-writer-lock
