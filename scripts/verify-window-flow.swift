@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import AVKit
+import ScreenCaptureKit
 
 private struct ForegroundInterruption: LocalizedError {
     let operation: String
@@ -1394,15 +1395,10 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
             return
         }
         try await verifyCountdownShade(overlay: overlay, shade: shade, region: .display(display, rect))
-        overlay.setStopAction {}
-        guard let stop = NSApp.windows.first(where: { $0.title == L10n.text("recording.stop") && $0.isVisible }),
-              let stopButton = stop.contentView else {
-            try require(false, "The recording stop panel did not appear.")
-            return
-        }
-        try require(!stop.isKeyWindow, "The stop cursor must work even when the panel is not key.")
-        try expectPointer(.pointingHand, over: stopButton, at: NSPoint(x: stopButton.bounds.midX, y: stopButton.bounds.midY))
-        print("PASS the non-key recording stop panel shows the action cursor")
+        try require(view.window?.ignoresMouseEvents == true && !NSApp.windows.contains {
+            $0.isVisible && $0.title == L10n.text("recording.stop")
+        }, "The recording selection should pass through clicks and leave the upper corner clear.")
+        print("PASS the recording mask stays click-through without a floating stop button")
     }
 
     private func verifyAreaRatioMenu() throws {
@@ -1559,9 +1555,10 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
         var pendingLookup: CheckedContinuation<Void, Never>?
         var lookupReturned = false
         var selection: CaptureRegion?
+        var recordingOverlay: RecordingSelectionOverlay?
         let picker = RegionPicker(initial: nil, recentAreas: []) { region, overlay in
             selection = region
-            overlay?.close()
+            recordingOverlay = overlay
         }
         picker.show {
             await withCheckedContinuation { pendingLookup = $0 }
@@ -1572,6 +1569,7 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
         defer {
             picker.finish(nil)
             pendingLookup?.resume()
+            recordingOverlay?.close()
         }
 
         try await waitFor("The recent window lookup did not start.") { pendingLookup != nil }
@@ -1595,11 +1593,27 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
         pendingLookup = nil
         try await waitFor("The recent window lookup did not return.") { lookupReturned }
         record.performClick(nil)
-        if case .display(_, nil)? = selection {
-            print("PASS a late window lookup cannot override full-screen selection")
-        } else {
+        guard case let .display(display, nil)? = selection else {
             try require(false, "The window lookup overwrote the selected full-screen recording mode.")
+            return
         }
+        print("PASS a late window lookup cannot override full-screen selection")
+
+        guard let window = NSApp.windows.first(where: {
+            $0.isVisible && $0.title == L10n.text("area.recording") && $0.screen?.captureDisplayID == display
+        }) else {
+            try require(false, "Full-screen selection did not retain the window used for capture exclusion.")
+            return
+        }
+        try require(window.ignoresMouseEvents && window.contentView?.isHidden == true && !NSApp.windows.contains {
+            $0.isVisible && $0.title == L10n.text("recording.stop")
+        }, "The full-screen selection should show no overlay content or floating stop control.")
+        if RecordingPermission.screen.isGranted {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            try require(content.windows.contains { $0.windowID == CGWindowID(window.windowNumber) },
+                        "ScreenCaptureKit could not see the transparent full-screen window.")
+        }
+        print("PASS full-screen selection keeps only a transparent capture-exclusion window")
     }
 
     private func verifyDismissedWindowRestore() async throws {

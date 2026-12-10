@@ -538,11 +538,9 @@ final class RegionPicker: NSObject {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         let recordingOverlay: RecordingSelectionOverlay?
         switch selection {
-        case let .display(id, area?)?:
+        case let .display(id, area)?:
             recordingOverlay = windows.first { $0.display == id }
                 .map { RecordingSelectionOverlay(area: area, surface: $0) }
-        case let .display(id, nil)?:
-            recordingOverlay = RecordingSelectionOverlay(display: id)
         case let .window(window)?:
             recordingOverlay = RecordingSelectionOverlay(window: window, surfaces: windows)
         default:
@@ -570,30 +568,23 @@ private final class SelectionWindow: NSWindow {
 @MainActor
 final class RecordingSelectionOverlay {
     private let surfaces: [SelectionSurface]
-    private let displays: [CGDirectDisplayID]
-    private let stopPanel = RecordingStopPanel()
     private var tracking: Task<Void, Never>?
-    private var selectionFrame: CGRect?
 
-    fileprivate init(area: CGRect, surface: SelectionSurface) {
+    fileprivate init(area: CGRect?, surface: SelectionSurface) {
         surfaces = [surface]
-        displays = [surface.display]
         prepareSurfaces(title: L10n.text("area.recording"))
-        surface.view.showRecordingArea(area, animated: true)
-        updateSelectionFrame(area, on: surface.display)
-    }
-
-    fileprivate init(display: CGDirectDisplayID) {
-        surfaces = []
-        displays = [display]
-        setSelectionFrame(CGDisplayBounds(display))
+        if let area {
+            surface.view.showRecordingArea(area, animated: true)
+        } else {
+            // Keep Kap2 in ScreenCaptureKit's app inventory so display capture can exclude it.
+            surface.view.isHidden = true
+        }
     }
 
     fileprivate init?(window: SCWindow, surfaces: [SelectionSurface]) {
         guard let owner = window.owningApplication?.processID,
               let location = WindowLocation(id: window.windowID, owner: owner) else { return nil }
         self.surfaces = surfaces
-        displays = surfaces.map(\.display)
         prepareSurfaces(title: L10n.text("window.recording"))
         updateWindow(location.frame(), animated: true)
         tracking = Task { [weak self] in
@@ -629,7 +620,6 @@ final class RecordingSelectionOverlay {
             view.showRecordingArea(frame.offsetBy(dx: -display.minX, dy: -display.minY), animated: animated)
             if !window.isVisible { window.orderFrontRegardless() }
         }
-        setSelectionFrame(frame)
     }
 
     fileprivate func contains(_ window: NSWindow) -> Bool {
@@ -637,9 +627,7 @@ final class RecordingSelectionOverlay {
     }
 
     func update(area: CGRect) {
-        guard let surface = surfaces.first else { return }
-        surface.view.showRecordingArea(area)
-        updateSelectionFrame(area, on: surface.display)
+        surfaces.first?.view.showRecordingArea(area)
     }
 
     func lightenMask(over duration: TimeInterval) {
@@ -647,131 +635,10 @@ final class RecordingSelectionOverlay {
         for (_, _, view) in surfaces { view.lightenRecordingMask(over: fadeDuration) }
     }
 
-    func setStopAction(_ action: (() -> Void)?) {
-        stopPanel.setStopAction(action)
-        if action != nil { positionStopPanel() }
-    }
-
-    private func updateSelectionFrame(_ area: CGRect, on display: CGDirectDisplayID) {
-        let bounds = CGDisplayBounds(display)
-        setSelectionFrame(area.offsetBy(dx: bounds.minX, dy: bounds.minY))
-    }
-
-    private func setSelectionFrame(_ frame: CGRect?) {
-        guard selectionFrame != frame else { return }
-        selectionFrame = frame
-        positionStopPanel()
-    }
-
-    static func stopButtonFrame(for selection: CGRect, display: CGRect, screen: CGRect,
-                                visibleScreen: CGRect) -> CGRect? {
-        // Convert the usable AppKit screen area to the selection's Quartz coordinates.
-        let visible = CGRect(x: display.minX + visibleScreen.minX - screen.minX,
-                             y: display.minY + screen.maxY - visibleScreen.maxY,
-                             width: visibleScreen.width, height: visibleScreen.height)
-        let area = selection.intersection(visible)
-        let side = RecordingStopPanel.side
-        let inset: CGFloat = 6
-        let minimum = side + 2 * inset
-        let origin: CGPoint
-        if area.width >= minimum, area.height >= minimum {
-            origin = CGPoint(x: area.maxX - inset - side, y: area.minY + inset)
-        } else {
-            let target = selection.intersection(display)
-            let usable = visible.insetBy(dx: inset, dy: inset)
-            guard !target.isEmpty, usable.width >= side, usable.height >= side else { return nil }
-            let x = min(max(usable.minX, target.maxX - side), usable.maxX - side)
-            let y = min(max(usable.minY, target.minY), usable.maxY - side)
-            let neighbors = [CGPoint(x: target.maxX + inset, y: y), CGPoint(x: target.minX - inset - side, y: y),
-                             CGPoint(x: x, y: target.maxY + inset), CGPoint(x: x, y: target.minY - inset - side)]
-            let size = CGSize(width: side, height: side)
-            guard let adjacent = neighbors.first(where: { usable.contains(CGRect(origin: $0, size: size)) }) else { return nil }
-            origin = adjacent
-        }
-        return CGRect(x: screen.minX + origin.x - display.minX,
-                      y: screen.maxY - (origin.y - display.minY) - side,
-                      width: side, height: side)
-    }
-
-    private func positionStopPanel() {
-        guard let selectionFrame else { stopPanel.orderOut(nil); return }
-        let anchor = CGPoint(x: selectionFrame.maxX - 1, y: selectionFrame.minY + 1)
-        let placements = NSScreen.screens.compactMap { screen -> (bounds: CGRect, frame: CGRect)? in
-            guard let display = screen.captureDisplayID, displays.contains(display) else { return nil }
-            let bounds = CGDisplayBounds(display)
-            guard let frame = Self.stopButtonFrame(for: selectionFrame, display: bounds, screen: screen.frame,
-                                                   visibleScreen: screen.visibleFrame) else { return nil }
-            return (bounds, frame)
-        }
-        guard let placement = placements.first(where: { $0.bounds.contains(anchor) }) ?? placements.first
-        else { stopPanel.orderOut(nil); return }
-        stopPanel.setFrame(placement.frame, display: false)
-        // Order the clear panel before creating the capture filter so ScreenCaptureKit can exclude Kap2.
-        if !stopPanel.isVisible { stopPanel.orderFrontRegardless() }
-    }
-
     func close() {
         tracking?.cancel()
         tracking = nil
-        setStopAction(nil)
-        stopPanel.close()
         for (_, window, _) in surfaces { window.close() }
-    }
-}
-
-@MainActor
-private final class RecordingStopPanel: NSPanel {
-    static let side: CGFloat = 28
-    private var onStop: (() -> Void)?
-
-    override var canBecomeKey: Bool { onStop != nil }
-
-    init() {
-        let rect = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
-        super.init(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        let label = L10n.text("recording.stop")
-        title = label
-        setAccessibilityLabel(label)
-        level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        hidesOnDeactivate = false
-        ignoresMouseEvents = true
-        isOpaque = false
-        isReleasedWhenClosed = false
-        backgroundColor = .clear
-        acceptsMouseMovedEvents = true
-
-        // Stopping a capture must work while the captured app has focus.
-        let button = Kap2FloatingActionButton(frame: rect)
-        button.isBordered = false
-        button.image = NSImage(systemSymbolName: "stop.fill", accessibilityDescription: label)?
-            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
-        button.contentTintColor = .white
-        button.toolTip = label
-        button.setAccessibilityLabel(label)
-        button.wantsLayer = true
-        button.layer?.cornerRadius = Self.side / 2
-        button.layer?.backgroundColor = NSColor.systemRed.cgColor
-        button.target = self
-        button.action = #selector(stop)
-        button.keyEquivalent = "\u{1b}"
-        button.isHidden = true
-        contentView = button
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func setStopAction(_ action: (() -> Void)?) {
-        if onStop != nil, action == nil { orderOut(nil) }
-        onStop = action
-        ignoresMouseEvents = action == nil
-        contentView?.isHidden = action == nil
-    }
-
-    @objc private func stop() {
-        let action = onStop
-        setStopAction(nil)
-        action?()
     }
 }
 

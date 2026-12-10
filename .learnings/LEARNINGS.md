@@ -1964,3 +1964,28 @@ A nearly full volume prevented Codex from creating the thread writer lock needed
 
 - Source: Git blob verification, a recoverable Git bundle, and Codex archive and handoff results
 - Pattern-Key: kap2-worktree-cleanup-recoverability-and-writer-lock
+
+## [LRN-20261208-001] knowledge_gap
+
+**Logged:** 2026-12-08
+**Priority:** medium
+**Status:** resolved
+**Area:** screen recording startup
+
+### Summary
+
+Keep the transparent selection window available when preparing a full-screen capture.
+
+### Details
+
+On macOS 26.5.2, an accessory app with only an NSStatusItem was absent from ScreenCaptureKit's on-screen application inventory. Ordering a clear, click-through window with hidden content made the app and window available. After removing the floating stop button, the full-screen picker reuses its selection window with the drawing view hidden. The display capture filter can still exclude Kap2 by process ID.
+
+### Suggested Action
+
+When changing the lifetime of recording surfaces, verify that ScreenCaptureKit lists the retained window after the picker closes. The desktop regression checks this inventory when screen recording permission is available.
+
+### Metadata
+
+- Source: Isolated ScreenCaptureKit inventory probe and authorized desktop regression on macOS 26.5.2
+- Related Files: [RegionPicker](../src-tauri/native/Recording/RegionPicker.swift), [RecordingService](../src-tauri/native/Recording/RecordingService.swift), [Desktop verification](../scripts/verify-window-flow.swift)
+- Pattern-Key: kap2-display-capture-self-exclusion-window

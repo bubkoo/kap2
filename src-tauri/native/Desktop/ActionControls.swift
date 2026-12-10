@@ -34,28 +34,3 @@ final class Kap2ActionPopUpButton: NSPopUpButton {
         if !rect.isEmpty { addCursorRect(rect, cursor: isEnabled ? .pointingHand : .arrow) }
     }
 }
-
-@MainActor
-final class Kap2FloatingActionButton: Kap2ActionButton {
-    private var tracking: NSTrackingArea?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        tracking = nil
-        let rect = cursorHitRect
-        guard !rect.isEmpty else { return }
-        let area = NSTrackingArea(rect: rect, options: [.activeAlways, .mouseEnteredAndExited, .mouseMoved],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-
-    override func mouseMoved(with event: NSEvent) {
-        guard cursorHitRect.contains(convert(event.locationInWindow, from: nil)) else { return }
-        let cursor: NSCursor = isEnabled ? .pointingHand : .arrow
-        cursor.set()
-    }
-}

@@ -327,12 +327,6 @@ final class Recorder {
     private func recordingChanged(_ event: RecordingService.Event) {
         switch event {
         case .changed:
-            switch recordings.active?.phase {
-            case .recording, .pausing, .paused, .resuming:
-                recordingOverlay?.setStopAction { [weak self] in self?.stop() }
-            default:
-                recordingOverlay?.setStopAction(nil)
-            }
             publishState()
         case .startedTarget(let target):
             recent.remember(target)
