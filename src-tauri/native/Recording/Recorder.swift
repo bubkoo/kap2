@@ -237,7 +237,9 @@ final class Recorder {
             overlay?.lightenMask(over: 0)
             return true
         }
-        let panel = RecordingCountdown(region: region) { [weak self] in self?.cancelPreparation() }
+        let hotKeys = RecordingHotKey.shared
+        let panel = RecordingCountdown(region: region, pauseShortcut: hotKeys.active(.pause),
+                                       stopShortcut: hotKeys.active(.record)) { [weak self] in self?.cancelPreparation() }
         countdown = panel
         defer { countdown = nil }
         publishState()

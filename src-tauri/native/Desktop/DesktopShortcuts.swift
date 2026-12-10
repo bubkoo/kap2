@@ -51,7 +51,12 @@ struct DesktopShortcut {
     var display: String {
         let symbols: [(NSEvent.ModifierFlags, String)] = [(.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
         let prefix = symbols.compactMap { modifiers.contains($0.0) ? $0.1 : nil }.joined()
-        let names = [" ": L10n.text("shortcut.space"), "\r": "↩", "\u{1b}": "Esc",
+        if let scalar = key.unicodeScalars.first, (NSF1FunctionKey...NSF20FunctionKey).contains(Int(scalar.value)) {
+            return prefix + "F\(Int(scalar.value) - NSF1FunctionKey + 1)"
+        }
+        let names = [" ": L10n.text("shortcut.space"), "\t": "Tab", "\r": "↩", "\u{1b}": "Esc",
+                     "\u{8}": L10n.text("shortcut.backspace"), "\u{f728}": L10n.text("shortcut.deleteForward"),
+                     "\u{f72c}": L10n.text("shortcut.pageUp"), "\u{f72d}": L10n.text("shortcut.pageDown"),
                      Self.up.key: "↑", Self.down.key: "↓", Self.left.key: "←", Self.right.key: "→",
                      Self.home.key: "Home", Self.end.key: "End"]
         return prefix + (names[key] ?? key.uppercased())

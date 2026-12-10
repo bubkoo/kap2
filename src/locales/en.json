@@ -379,6 +379,7 @@
   "recording.countdown.clickCancel": "Click to cancel recording.",
   "recording.countdown.esc": "Press Esc to cancel recording.",
   "recording.countdown.one": "Recording starts in 1 second",
+  "recording.countdown.pauseResume": "Pause / Resume",
   "recording.countdown.remaining": "Recording starts in {remaining} seconds",
   "recording.delay.pause": "Pausing is taking longer than expected. Completed segments are protected.",
   "recording.delay.start": "Starting is taking longer than expected. Completed segments are protected.",
