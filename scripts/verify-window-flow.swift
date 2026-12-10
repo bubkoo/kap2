@@ -1481,21 +1481,57 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
 
     private func verifyCountdownShade(overlay: RecordingSelectionOverlay, shade: NSView,
                                       region: CaptureRegion) async throws {
-        let countdown = RecordingCountdown(region: region) {}
-        let number = countdown.contentView?.subviews.first as? NSTextField
+        let plain = RecordingCountdown(region: region, pauseShortcut: nil, stopShortcut: nil) {}
+        let stopOnly = RecordingCountdown(region: region, pauseShortcut: nil, stopShortcut: .standard) {}
+        let countdown = RecordingCountdown(region: region, pauseShortcut: RecordingShortcut(code: "F20"),
+                                           stopShortcut: .standard) {}
+        guard let content = countdown.contentView, let stopContent = stopOnly.contentView,
+              let strip = content.subviews.last as? NSStackView,
+              let grid = descendant(NSGridView.self, in: strip), grid.numberOfRows == 2, grid.numberOfColumns == 2,
+              let pauseKey = grid.cell(atColumnIndex: 0, rowIndex: 0).contentView,
+              let stopKey = grid.cell(atColumnIndex: 0, rowIndex: 1).contentView,
+              let pauseLabel = grid.cell(atColumnIndex: 1, rowIndex: 0).contentView,
+              let stopLabel = grid.cell(atColumnIndex: 1, rowIndex: 1).contentView,
+              let number = descendant(NSTextField.self, in: content, where: {
+                  $0.accessibilityHelp() == L10n.text("recording.countdown.esc")
+              }), let badge = number.superview else {
+            try require(false, "The countdown did not build its number and shortcut strip.")
+            return
+        }
+        func hasLabel(_ label: String, in view: NSView) -> Bool {
+            descendant(NSTextField.self, in: view) { $0.stringValue == label } != nil
+        }
+        try require(plain.contentView?.subviews.count == 1
+                    && descendant(NSGridView.self, in: stopContent)?.numberOfRows == 1
+                    && hasLabel("⌥⇧R", in: stopContent)
+                    && !hasLabel(L10n.text("recording.countdown.pauseResume"), in: stopContent)
+                    && hasLabel("⌥⇧R", in: strip) && hasLabel("F20", in: strip),
+                    "The countdown should show the supplied shortcuts and omit unset ones.")
+        content.layoutSubtreeIfNeeded()
+        try require(!pauseKey.frame.isEmpty && pauseKey.frame.width == stopKey.frame.width
+                    && pauseKey.frame.minX == stopKey.frame.minX && pauseLabel.frame.minX == stopLabel.frame.minX
+                    && pauseLabel.frame.minY > stopLabel.frame.maxY,
+                    "The countdown should align keycaps and descriptions in two separate rows.")
+        let badgeFrame = countdown.convertToScreen(content.convert(badge.frame, to: nil))
+        let stripFrame = countdown.convertToScreen(content.convert(strip.frame, to: nil))
+        try require(badgeFrame == plain.frame && abs(stripFrame.midX - badgeFrame.midX) <= 0.5
+                    && stripFrame.maxY == badgeFrame.minY - 8 && countdown.ignoresMouseEvents,
+                    "The strip should sit below the centered number and let clicks through.")
+        print("PASS the countdown shows aligned shortcut rows below the stationary number")
+
         let initialOpacity = shade.alphaValue
         var fadeNumber: String?
         var fadeDuration: TimeInterval?
         let task = Task { @MainActor in
             await countdown.wait { duration in
-                fadeNumber = number?.stringValue
+                fadeNumber = number.stringValue
                 fadeDuration = duration
                 overlay.lightenMask(over: duration)
             }
         }
         defer { task.cancel() }
 
-        try await waitFor("The countdown did not advance to 2.") { number?.stringValue == "2" }
+        try await waitFor("The countdown did not advance to 2.") { number.stringValue == "2" }
         try require(initialOpacity > 0.38 && shade.alphaValue == initialOpacity && fadeDuration == nil,
                     "The mask was already lightening before the final countdown second.")
         try await waitFor("The countdown did not start the mask transition.") { fadeDuration != nil }
@@ -1508,7 +1544,7 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
             }
         }
         let completed = await task.value
-        try require(completed && abs(shade.alphaValue - 0.10) < 0.001,
+        try require(completed && !countdown.isVisible && abs(shade.alphaValue - 0.10) < 0.001,
                     "The mask did not finish at its recording opacity.")
         print("PASS the darker mask holds through 2 and lightens during 1")
     }

@@ -4,14 +4,18 @@ import ScreenCaptureKit
 
 @MainActor
 final class RecordingCountdown: NSPanel {
+    private static let surfaceColor = NSColor.black.withAlphaComponent(0.83).cgColor
     private let number = NSTextField(labelWithString: "")
     private let onCancel: () -> Void
 
     override var canBecomeKey: Bool { true }
 
-    init(region: CaptureRegion?, onCancel: @escaping () -> Void) {
+    init(region: CaptureRegion?, pauseShortcut: RecordingShortcut?, stopShortcut: RecordingShortcut?,
+         onCancel: @escaping () -> Void) {
         self.onCancel = onCancel
-        let frame = Self.frame(for: region)
+        let shortcuts = Self.shortcutStrip(pause: pauseShortcut, stop: stopShortcut)
+        let layout = Self.frames(for: region, shortcutSize: shortcuts?.fittingSize)
+        let frame = layout.shortcuts.map { layout.badge.union($0) } ?? layout.badge
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         title = L10n.text("recording.countdown")
         setAccessibilityLabel(title)
@@ -24,9 +28,10 @@ final class RecordingCountdown: NSPanel {
         level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        let badge = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        let content = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        let badge = NSView(frame: layout.badge.offsetBy(dx: -frame.minX, dy: -frame.minY))
         badge.wantsLayer = true
-        badge.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.83).cgColor
+        badge.layer?.backgroundColor = Self.surfaceColor
         badge.layer?.cornerRadius = 26
         number.font = .monospacedDigitSystemFont(ofSize: 44, weight: .semibold)
         number.textColor = .white
@@ -38,7 +43,12 @@ final class RecordingCountdown: NSPanel {
             number.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
             number.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
         ])
-        contentView = badge
+        content.addSubview(badge)
+        if let shortcuts, let shortcutFrame = layout.shortcuts {
+            shortcuts.frame = shortcutFrame.offsetBy(dx: -frame.minX, dy: -frame.minY)
+            content.addSubview(shortcuts)
+        }
+        contentView = content
     }
 
     func wait(onLastSecond: ((TimeInterval) -> Void)? = nil) async -> Bool {
@@ -85,7 +95,50 @@ final class RecordingCountdown: NSPanel {
         number.setAccessibilityLabel(remaining == 1 ? L10n.text("recording.countdown.one") : L10n.text("recording.countdown.remaining", ["remaining": String(remaining)]))
     }
 
-    private static func frame(for region: CaptureRegion?) -> CGRect {
+    private static func shortcutStrip(pause: RecordingShortcut?, stop: RecordingShortcut?) -> NSStackView? {
+        let pauseHint = pause.map { shortcutHint(L10n.text("recording.countdown.pauseResume"), shortcut: $0) }
+        let stopHint = stop.map { shortcutHint(L10n.text("recording.stop"), shortcut: $0) }
+        let rows = [pauseHint, stopHint].compactMap { $0 }
+        guard !rows.isEmpty else { return nil }
+
+        let grid = NSGridView(views: rows)
+        grid.columnSpacing = 6
+        grid.rowSpacing = 4
+        grid.yPlacement = .center
+        grid.column(at: 0).xPlacement = .fill
+        grid.column(at: 1).xPlacement = .leading
+
+        let strip = NSStackView(views: [grid])
+        strip.edgeInsets = NSEdgeInsets(top: 6, left: 9, bottom: 6, right: 9)
+        strip.wantsLayer = true
+        strip.layer?.backgroundColor = surfaceColor
+        strip.layer?.cornerRadius = 9
+        return strip
+    }
+
+    private static func shortcutHint(_ title: String, shortcut: RecordingShortcut) -> [NSView] {
+        let display = DesktopShortcut(shortcut.menuKey, shortcut.menuModifiers).display
+        let keys = NSTextField(labelWithString: display)
+        keys.font = .systemFont(ofSize: 12, weight: .medium)
+        keys.textColor = .white
+        keys.alignment = .center
+        keys.setAccessibilityElement(false)
+
+        let keycap = NSStackView(views: [keys])
+        keycap.edgeInsets = NSEdgeInsets(top: 2, left: 5, bottom: 2, right: 5)
+        keycap.wantsLayer = true
+        keycap.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.13).cgColor
+        keycap.layer?.cornerRadius = 5
+
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .white.withAlphaComponent(0.85)
+        label.setAccessibilityLabel("\(title) \(display)")
+
+        return [keycap, label]
+    }
+
+    private static func frames(for region: CaptureRegion?, shortcutSize: CGSize?) -> (badge: CGRect, shortcuts: CGRect?) {
         let displayBounds: CGRect? = switch region {
         case let .display(id, area):
             area.map { $0.offsetBy(dx: CGDisplayBounds(id).minX, dy: CGDisplayBounds(id).minY) } ?? CGDisplayBounds(id)
@@ -103,12 +156,28 @@ final class RecordingCountdown: NSPanel {
             ?? screens.first { screen in target?.intersects(screen.frame) == true }
             ?? NSScreen.main
         let size: CGFloat = 88
-        guard let screen else { return CGRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size) }
-        let available = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-        let area = target?.intersection(available) ?? available
-        let anchor = area.isEmpty ? available : area
-        let x = min(max(anchor.midX - size / 2, available.minX), available.maxX - size)
-        let y = min(max(anchor.midY - size / 2, available.minY), available.maxY - size)
-        return CGRect(x: x.rounded(), y: y.rounded(), width: size, height: size)
+        let available = screen?.visibleFrame.insetBy(dx: 8, dy: 8)
+        let badge: CGRect
+        if let available {
+            let area = target?.intersection(available) ?? available
+            let anchor = area.isEmpty ? available : area
+            let x = min(max(anchor.midX - size / 2, available.minX), available.maxX - size)
+            let y = min(max(anchor.midY - size / 2, available.minY), available.maxY - size)
+            badge = CGRect(x: x.rounded(), y: y.rounded(), width: size, height: size)
+        } else {
+            badge = CGRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size)
+        }
+        guard let shortcutSize else { return (badge, nil) }
+
+        let gap: CGFloat = 8
+        let width = ceil(shortcutSize.width)
+        let height = ceil(shortcutSize.height)
+        var x = badge.midX - width / 2
+        var y = badge.minY - gap - height
+        if let available {
+            x = min(max(x, available.minX), available.maxX - width)
+            if y < available.minY { y = badge.maxY + gap }
+        }
+        return (badge, CGRect(x: x.rounded(), y: y, width: width, height: height))
     }
 }

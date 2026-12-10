@@ -379,6 +379,7 @@
   "recording.countdown.clickCancel": "点按可取消录制。",
   "recording.countdown.esc": "按 Esc 取消录制。",
   "recording.countdown.one": "1 秒后开始录制",
+  "recording.countdown.pauseResume": "暂停／继续",
   "recording.countdown.remaining": "{remaining} 秒后开始录制",
   "recording.delay.pause": "暂停录制的时间超出预期，已完成的片段会保留。",
   "recording.delay.start": "启动录制的时间超出预期，已完成的片段会保留。",
