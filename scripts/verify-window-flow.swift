@@ -855,7 +855,7 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
                 NSLocalizedDescriptionKey: "The editor preview has no player."
             ])
         }
-        try verifyEditorTitlebarHover(in: window, root: root, preview: preview, timeline: timeline)
+        try verifyEditorTitlebar(in: window, root: root, preview: preview, timeline: timeline)
         try await waitFor("The editor did not load the source duration.") { timeline.selection.duration > 6 }
         try verifyTimelineAppearance(in: window, root: root, timeline: timeline)
         try await verifyClickToSeek(in: root, timeline: timeline)
@@ -941,34 +941,31 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
         try await verifyGIFSize(in: window, root: root, timeline: timeline, end: controls[2])
     }
 
-    private func verifyEditorTitlebarHover(in window: NSWindow, root: NSView,
-                                           preview: VideoPreview, timeline: EditorTimeline) throws {
-        guard let titlebar = root.subviews.compactMap({ $0 as? NSVisualEffectView }).first,
-              let title = titlebar.subviews.compactMap({ $0 as? NSTextField }).first,
-              let playback = descendant(EditorTimelineToolbar.self, in: root) else {
-            try require(false, "The editor titlebar or playback controls are unavailable.")
+    private func verifyEditorTitlebar(in window: NSWindow, root: NSView,
+                                      preview: VideoPreview, timeline: EditorTimeline) throws {
+        guard let playback = descendant(EditorTimelineToolbar.self, in: root) else {
+            try require(false, "The editor playback controls are unavailable.")
             return
         }
+        root.layoutSubtreeIfNeeded()
+        let previewTop = preview.convert(preview.bounds, to: nil).maxY
+        try require(window.styleMask.contains(.titled) && !window.titlebarAppearsTransparent
+                    && abs(previewTop - window.contentLayoutRect.maxY) < 1,
+                    "The editor preview should lay out below its system titlebar.")
         let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         let windowButtons = buttons.compactMap { window.standardWindowButton($0) }
         try require(windowButtons.count == buttons.count, "The editor is missing its window buttons.")
-        let targets: [(view: NSView, showsTitle: Bool)] = [(preview, true), (playback, false),
-                                                          (preview, true), (timeline, false)]
+        let targets: [NSView?] = [nil, preview, playback, timeline]
         for target in targets {
-            let point = NSPoint(x: target.view.bounds.midX, y: target.view.bounds.midY)
-            window.sendEvent(try mouse(.mouseMoved, at: point, in: target.view))
-            try require(titlebar.isHidden == !target.showsTitle
-                        && windowButtons.allSatisfy { $0.isHidden == !target.showsTitle },
-                        "The editor titlebar did not follow the preview hover region.")
-            if target.showsTitle {
-                let band = titlebar.convert(titlebar.bounds, to: nil)
-                let label = title.convert(title.bounds, to: nil)
-                let buttonFrames = windowButtons.map { $0.convert($0.bounds, to: nil) }
-                try require(buttonFrames.allSatisfy { abs($0.midY - band.midY) < 1 && abs($0.midY - label.midY) < 1 },
-                            "The editor titlebar is misaligned. Band \(band), label \(label), buttons \(buttonFrames).")
+            if let target {
+                let point = NSPoint(x: target.bounds.midX, y: target.bounds.midY)
+                window.sendEvent(try mouse(.mouseMoved, at: point, in: target))
             }
+            try require(window.titleVisibility == .visible && window.title == fixture.lastPathComponent
+                        && windowButtons.allSatisfy { !$0.isHiddenOrHasHiddenAncestor },
+                        "The editor title and standard window buttons should stay visible as the pointer moves.")
         }
-        print("PASS the editor titlebar aligns with the window buttons over the preview and hides over the timeline controls")
+        print("PASS the system editor titlebar stays visible above the preview and timeline")
     }
 
     private func verifyTimelineAppearance(in window: NSWindow, root: NSView, timeline: EditorTimeline) throws {
