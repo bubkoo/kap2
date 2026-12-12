@@ -342,8 +342,9 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
         let directory = fixture.deletingLastPathComponent()
         let library = LibraryWindow(library: RecordingLibrary(file: directory.appending(path: "dock-recordings.json"))) { _ in }
         let exports = ExportHistoryWindow(history: ExportHistory(file: directory.appending(path: "dock-exports.json")))
-        let recovery = RecoveryWindow(recovery: RecordingRecovery(directory: directory.appending(path: "dock-recovery")),
-                                      onOpen: { _ in }, onStop: {}, onQuit: {})
+        let recoveryStore = RecordingRecovery(directory: directory.appending(path: "dock-recovery"))
+        try recoveryStore.create(destination: directory.appending(path: "interrupted-recording.mp4"))
+        let recovery = RecoveryWindow(recovery: recoveryStore, onOpen: { _ in }, onStop: {}, onQuit: {})
         guard let libraryWindow = library.window, let exportWindow = exports.window, let recoveryWindow = recovery.window else {
             try require(false, "The history and recovery controllers did not create their windows.")
             return
@@ -376,6 +377,7 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
             try require(window.isVisible && window.canBecomeMain && !window.isExcludedFromWindowsMenu
                         && !window.title.isEmpty && NSApp.activationPolicy() == .regular,
                         "\(window.title) did not enter Dock mode when opened on its own.")
+            if window === recoveryWindow { try verifyRecoveryScroller(in: window, store: recoveryStore) }
             if window === preferences {
                 // Tauri hides its persistent Preferences window on close.
                 preferences.orderOut(nil)
@@ -406,6 +408,42 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
             NSApp.activationPolicy() == .accessory
         }
         print("PASS a minimized history remains in Dock mode and can be restored")
+    }
+
+    private func verifyRecoveryScroller(in window: NSWindow, store: RecordingRecovery) throws {
+        guard let root = window.contentView, let scroll = descendant(NSScrollView.self, in: root),
+              let document = scroll.documentView else {
+            try require(false, "Recording Recovery did not install its scroll view.")
+            return
+        }
+        scroll.scrollerStyle = .legacy
+        try require(scroll.scrollerStyle == .overlay,
+                    "Recording Recovery should retain its overlay scroller when AppKit reapplies a style.")
+        let clip = scroll.contentView
+        func verifyLayout(overflows: Bool) throws {
+            root.layoutSubtreeIfNeeded()
+            guard let row = descendant(HistoryRow.self, in: document) else {
+                try require(false, "Recording Recovery did not show its recovery card.")
+                return
+            }
+            let card = root.convert(row.bounds, from: row)
+            try require(abs(card.midX - root.bounds.midX) < 1 && abs(clip.bounds.width - scroll.bounds.width) < 1
+                        && (document.bounds.height > clip.bounds.height) == overflows,
+                        "The recovery cards should stay centered and use the full scroll viewport.")
+        }
+
+        try verifyLayout(overflows: false)
+        for index in 0..<8 {
+            try store.create(destination: store.directory.appending(path: "interrupted-\(index).mp4"))
+        }
+        try verifyLayout(overflows: true)
+        let initial = clip.bounds.minY
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: document.bounds.maxY - clip.bounds.height))
+        scroll.reflectScrolledClipView(clip)
+        try require(clip.bounds.minY > initial && scroll.verticalScroller?.controlSize == .small
+                    && scroll.verticalScroller?.isEnabled == true,
+                    "Recording Recovery did not scroll the overflow with a small overlay scroller.")
+        print("PASS Recording Recovery keeps symmetric card margins with and without overflow")
     }
 
     private func verifyHistoryViewport() async throws {
