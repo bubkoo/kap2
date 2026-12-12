@@ -69,11 +69,16 @@ final class Editor: NSWindowController {
     init() {
         let window = EditorWindow(
             contentRect: CGRect(origin: .zero, size: EditorWindow.defaultSize),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
         super.init(window: window)
-        window.configureChrome(title: L10n.text("editor.title"))
+        window.title = L10n.text("editor.title")
+        if #available(macOS 26.0, *) {
+            // Keep the system toolbar window shape used by the other desktop windows.
+            window.toolbarStyle = .unified
+            window.toolbar = NSToolbar(identifier: "EditorTitlebar")
+        }
         window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
         window.acceptsMouseMovedEvents = true
@@ -220,11 +225,10 @@ final class Editor: NSWindowController {
         content.alignment = .leading
         content.spacing = 0
         content.translatesAutoresizingMaskIntoConstraints = false
-        let root = EditorRootView()
+        let root = FileDropView(frame: .zero)
         root.onDrop = { [weak self] urls in self?.onImport?(urls) }
         root.addSubview(content)
         window.contentView = root
-        window.installTitleBar(in: root, over: preview)
         NSLayoutConstraint.activate([
             content.topAnchor.constraint(equalTo: root.topAnchor),
             content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -331,7 +335,7 @@ final class Editor: NSWindowController {
             window.placeOnActiveScreen()
             let isKapRecording = url.deletingLastPathComponent() == RecordingLibrary.recordingsDirectory
                 && filename.hasPrefix("Kap2-")
-            window.setEditorTitle(isKapRecording ? String(filename.dropFirst(5)) : filename)
+            window.title = isKapRecording ? String(filename.dropFirst(5)) : filename
         }
         clearGIFTrial()
         showHoverFrame(at: nil)
@@ -832,14 +836,12 @@ final class Editor: NSWindowController {
 
     @objc private func windowLostFocus() {
         _ = timeline.cancelDrag()
-        (window as? EditorWindow)?.updatePreviewHover(at: nil)
         showHoverFrame(at: nil)
         player.pause()
         updatePlaybackButton()
     }
 
     @objc private func windowGainedFocus() {
-        if let window = window as? EditorWindow { window.updatePreviewHover(at: window.mouseLocationOutsideOfEventStream) }
         syncPlayback()
         scheduleGIFTrial()
     }
@@ -1121,71 +1123,6 @@ private final class EditorWindow: ShortcutWindow {
     private static let minimumSize = NSSize(width: 540, height: 520)
     static let toolbarHeight: CGFloat = 48
     var onModifiersChanged: ((NSEvent.ModifierFlags) -> Void)?
-    private(set) var pointerOverPreview = false
-    private let hoverTitleBar = EditorTitleBar(frame: .zero)
-    private weak var previewHoverView: NSView?
-    private var titleBarHeight: NSLayoutConstraint?
-
-    func configureChrome(title: String) {
-        titlebarAppearsTransparent = true
-        titleVisibility = .hidden
-        titlebarSeparatorStyle = .none
-        if #available(macOS 26.0, *) {
-            // Keep AppKit's larger window corners while the title and controls follow pointer hover.
-            toolbarStyle = .unified
-            toolbar = NSToolbar(identifier: "EditorTitlebar")
-        }
-        setEditorTitle(title)
-        updateWindowControls()
-    }
-
-    func setEditorTitle(_ title: String) {
-        self.title = title
-        hoverTitleBar.label.stringValue = title
-    }
-
-    func installTitleBar(in root: NSView, over preview: NSView) {
-        previewHoverView = preview
-        hoverTitleBar.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(hoverTitleBar)
-        let height = hoverTitleBar.heightAnchor.constraint(equalToConstant: 32)
-        titleBarHeight = height
-        NSLayoutConstraint.activate([
-            hoverTitleBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            hoverTitleBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            hoverTitleBar.topAnchor.constraint(equalTo: root.topAnchor),
-            height
-        ])
-        updateWindowControls()
-    }
-
-    func alignTitleBarWithWindowButtons() {
-        guard let titleBarHeight, let root = contentView,
-              let button = standardWindowButton(.closeButton), button.superview != nil,
-              !button.bounds.isEmpty else { return }
-        let center = root.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), from: button)
-        guard root.bounds.contains(center) else { return }
-        let height = 2 * (root.bounds.maxY - center.y)
-        if titleBarHeight.constant != height { titleBarHeight.constant = height }
-    }
-
-    func updatePreviewHover(at point: NSPoint?) {
-        let hovering = point.flatMap { point in
-            previewHoverView.map { $0.cursorHitRect.contains($0.convert(point, from: nil)) }
-        } == true
-        guard hovering != pointerOverPreview else { return }
-        pointerOverPreview = hovering
-        updateWindowControls()
-    }
-
-    private func updateWindowControls() {
-        let visible = pointerOverPreview
-        if visible { alignTitleBarWithWindowButtons() }
-        hoverTitleBar.isHidden = !visible
-        for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            standardWindowButton(button)?.isHidden = !visible
-        }
-    }
 
     func placeOnActiveScreen() {
         let pointer = NSEvent.mouseLocation
@@ -1207,66 +1144,9 @@ private final class EditorWindow: ShortcutWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        switch event.type {
-        case .mouseMoved, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .otherMouseDown, .scrollWheel:
-            updatePreviewHover(at: event.locationInWindow)
-        case .flagsChanged:
-            onModifiersChanged?(event.modifierFlags)
-        default: break
-        }
+        if event.type == .flagsChanged { onModifiersChanged?(event.modifierFlags) }
         super.sendEvent(event)
     }
-}
-
-@MainActor
-private final class EditorRootView: FileDropView {
-    private var tracking: NSTrackingArea?
-
-    override func updateConstraints() {
-        // Resolve the band height before AppKit lays out the band and its title.
-        (window as? EditorWindow)?.alignTitleBarWithWindowButtons()
-        super.updateConstraints()
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-    override func mouseMoved(with event: NSEvent) { (window as? EditorWindow)?.updatePreviewHover(at: event.locationInWindow) }
-    override func mouseExited(with event: NSEvent) { (window as? EditorWindow)?.updatePreviewHover(at: nil) }
-}
-
-@MainActor
-private final class EditorTitleBar: NSVisualEffectView {
-    let label = NSTextField(labelWithString: "")
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        material = .titlebar
-        blendingMode = .withinWindow
-        state = .active
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
-        label.alignment = .center
-        label.lineBreakMode = .byTruncatingMiddle
-        label.setAccessibilityElement(false)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: centerYAnchor),
-            label.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -200)
-        ])
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
 }
 
 @MainActor
