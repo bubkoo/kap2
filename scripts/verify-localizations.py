@@ -9,8 +9,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from native_sources import native_sources
 
-ROOT = Path(__file__).resolve().parents[1]
 PROBE = r'''
 import Foundation
 
@@ -85,10 +85,12 @@ def verify(app):
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         source = root / "Probe.swift"
         source.write_text(PROBE)
-        native = ROOT / "src-tauri/native"
-        subprocess.run(["xcrun", "swiftc", "-swift-version", "6", "-target", "arm64-apple-macosx15.0",
-                        native / "Localization.swift", native / "SettingsStore.swift",
-                        native / "RecordingShortcut.swift", source, "-o", executable], check=True)
+        subprocess.run(
+            ["xcrun", "swiftc", "-swift-version", "6", "-target", "arm64-apple-macosx15.0",
+             *native_sources("Localization", "SettingsStore", "RecordingShortcut"),
+             source, "-o", executable],
+            check=True,
+        )
 
         def probe(language, label, *arguments, preference="system"):
             subprocess.run([executable, language, label, preference, *arguments],
