@@ -207,8 +207,6 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
     private func verifyNeutralPreviews(landscape: NSWindow, portrait: NSWindow, exported: AVPlayerView) async throws {
         guard let landscapePreview = landscape.contentView.flatMap({ descendant(VideoPreview.self, in: $0) }),
               let portraitPreview = portrait.contentView.flatMap({ descendant(VideoPreview.self, in: $0) }),
-              let landscapeMedia = descendant(PreviewMediaFrame.self, in: landscapePreview),
-              let portraitMedia = descendant(PreviewMediaFrame.self, in: portraitPreview),
               let resultMedia = exported.superview as? PreviewMediaFrame, let resultPreview = resultMedia.superview,
               let result = resultPreview.superview,
               let footer = result.subviews.compactMap({ $0 as? NSStackView }).first else {
@@ -224,19 +222,25 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
 
         let initialAppearance = NSApp.appearance
         defer { NSApp.appearance = initialAppearance }
-        let previews: [(NSView, PreviewMediaFrame)] = [
-            (landscapePreview, landscapeMedia), (portraitPreview, portraitMedia), (resultPreview, resultMedia)
-        ]
         for appearance in [Kap2Appearance.light, .dark] {
             appearance.apply()
-            try await waitFor("The previews did not inherit \(appearance) appearance and update their fitted outline.") {
-                usesWindowBackground(footer) && previews.allSatisfy { view, media in
-                    view.effectiveAppearance.kap2IsDark == (appearance == .dark)
-                        && usesWindowBackground(view) && showsFittedOutline(media, in: view)
-                }
+            try await waitFor("The previews did not inherit \(appearance) appearance and apply their frame styles.") {
+                usesWindowBackground(footer) && usesWindowBackground(resultPreview)
+                    && resultPreview.effectiveAppearance.kap2IsDark == (appearance == .dark)
+                    && showsFittedOutline(resultMedia, in: resultPreview)
+                    && [landscapePreview, portraitPreview].allSatisfy { preview in
+                        guard let media = preview.subviews.first, let layer = media.layer else { return false }
+                        let frame = media.frame
+                        return preview.effectiveAppearance.kap2IsDark == (appearance == .dark)
+                            && usesWindowBackground(preview) && !frame.isEmpty
+                            && abs(frame.midX - preview.bounds.midX) < 1
+                            && abs(frame.midY - preview.bounds.midY) < 1
+                            && preview.playerLayer.superlayer === layer && layer.borderWidth == 0
+                            && layer.sublayers?.allSatisfy { $0.borderWidth == 0 } == true
+                    }
             }
         }
-        print("PASS editor and export result use the window background and a fitted outline in both appearances")
+        print("PASS editor previews are borderless and the export result retains its fitted outline in both appearances")
     }
 
     private func usesWindowBackground(_ view: NSView) -> Bool {

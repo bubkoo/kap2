@@ -77,7 +77,7 @@ final class PreviewMediaFrame: NSView {
 @MainActor
 final class VideoPreview: NSView {
     let playerLayer = AVPlayerLayer()
-    private let media = PreviewMediaFrame(cornerRadius: 0)
+    private let media = NSView(frame: .zero)
     var sourceSize = CGSize.zero {
         didSet { needsLayout = true }
     }
@@ -85,6 +85,7 @@ final class VideoPreview: NSView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         playerLayer.videoGravity = .resizeAspect
+        media.wantsLayer = true
         addSubview(media)
         media.layer?.addSublayer(playerLayer)
     }
