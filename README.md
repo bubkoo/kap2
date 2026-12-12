@@ -14,7 +14,9 @@
 
 <p align="center">Apple Silicon · macOS 15+</p>
 
-![Kap2 editor showing a video preview, trim timeline, and export controls](docs/assets/kap2-editor.png)
+| Light | Dark |
+| :---: | :---: |
+| <img src="docs/assets/kap2-editor.png" width="400" alt="Kap2 editor in light mode"> | <img src="docs/assets/kap2-editor-dark.png" width="400" alt="Kap2 editor in dark mode"> |
 
 ## Install and record
 
