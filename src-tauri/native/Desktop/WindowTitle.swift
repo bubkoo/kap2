@@ -90,7 +90,8 @@ private final class PreferencesWindowHeight: NSObject {
 
 @MainActor
 func setCenteredWindowTitle(_ title: String, on window: NSWindow,
-                            sidebarItem: NSToolbarItem? = nil, trailingItem: NSToolbarItem? = nil) {
+                            sidebarItem: NSToolbarItem? = nil, trailingItem: NSToolbarItem? = nil,
+                            maximumTitleWidth: CGFloat = 340) {
     window.title = title
     let hasActions = sidebarItem != nil || trailingItem != nil
     if let toolbar = window.toolbar as? CenteredTitleToolbar, !hasActions {
@@ -98,7 +99,8 @@ func setCenteredWindowTitle(_ title: String, on window: NSWindow,
     } else {
         window.titleVisibility = .hidden
         window.toolbarStyle = .unifiedCompact
-        window.toolbar = CenteredTitleToolbar(title, sidebarItem: sidebarItem, trailingItem: trailingItem)
+        window.toolbar = CenteredTitleToolbar(title, sidebarItem: sidebarItem, trailingItem: trailingItem,
+                                              maximumTitleWidth: maximumTitleWidth)
         if hasActions { window.titlebarSeparatorStyle = .none }
     }
 }
@@ -153,7 +155,7 @@ private final class CenteredTitleToolbar: NSToolbar, NSToolbarDelegate {
     private let trailingItem: NSToolbarItem?
     let label: NSTextField
 
-    init(_ title: String, sidebarItem: NSToolbarItem?, trailingItem: NSToolbarItem?) {
+    init(_ title: String, sidebarItem: NSToolbarItem?, trailingItem: NSToolbarItem?, maximumTitleWidth: CGFloat) {
         self.sidebarItem = sidebarItem
         self.trailingItem = trailingItem
         label = NSTextField(labelWithString: title)
@@ -162,7 +164,7 @@ private final class CenteredTitleToolbar: NSToolbar, NSToolbarDelegate {
         label.alignment = .center
         label.lineBreakMode = .byTruncatingMiddle
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.widthAnchor.constraint(lessThanOrEqualToConstant: 340).isActive = true
+        label.widthAnchor.constraint(lessThanOrEqualToConstant: maximumTitleWidth).isActive = true
         label.setAccessibilityElement(false)
         delegate = self
         centeredItemIdentifiers = [Self.titleID]

@@ -883,10 +883,6 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
     }
 
     private func verifyTimeline(in window: NSWindow) async throws {
-        if #available(macOS 26.0, *) {
-            try require(window.toolbarStyle == .unified && window.toolbar?.isVisible == true,
-                        "The editor did not use the rounded system toolbar window style.")
-        }
         guard let root = window.contentView, let timeline = timeline(in: root) else {
             throw NSError(domain: "Kap2WindowCheck", code: 1, userInfo: [
                 NSLocalizedDescriptionKey: "The editor did not install a filmstrip."
@@ -989,11 +985,21 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
             try require(false, "The editor playback controls are unavailable.")
             return
         }
-        root.layoutSubtreeIfNeeded()
+        root.superview?.layoutSubtreeIfNeeded()
         let previewTop = preview.convert(preview.bounds, to: nil).maxY
-        try require(window.styleMask.contains(.titled) && !window.titlebarAppearsTransparent
-                    && abs(previewTop - window.contentLayoutRect.maxY) < 1,
+        let titlebarHeight = window.frame.height - previewTop
+        try require(titlebarHeight <= 48 && window.titlebarAppearsTransparent && window.titlebarSeparatorStyle == .none,
+                    "The editor titlebar should fit in one row without a separator (\(titlebarHeight) pt).")
+        try require(window.styleMask.contains(.titled) && abs(previewTop - window.contentLayoutRect.maxY) < 1,
                     "The editor preview should lay out below its system titlebar.")
+        guard let frame = root.superview,
+              let title = descendant(NSTextField.self, in: frame, where: { $0.stringValue == window.title && !$0.isHiddenOrHasHiddenAncestor }) else {
+            try require(false, "The editor title label is unavailable.")
+            return
+        }
+        let titleCenter = title.convert(title.bounds, to: nil).midX
+        try require(abs(titleCenter - window.frame.width / 2) < 1,
+                    "The editor filename should be centered in its titlebar (\(titleCenter) vs \(window.frame.width / 2) pt).")
         let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         let windowButtons = buttons.compactMap { window.standardWindowButton($0) }
         try require(windowButtons.count == buttons.count, "The editor is missing its window buttons.")
@@ -1003,11 +1009,11 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
                 let point = NSPoint(x: target.bounds.midX, y: target.bounds.midY)
                 window.sendEvent(try mouse(.mouseMoved, at: point, in: target))
             }
-            try require(window.titleVisibility == .visible && window.title == fixture.lastPathComponent
+            try require(!title.isHiddenOrHasHiddenAncestor && window.title == fixture.lastPathComponent
                         && windowButtons.allSatisfy { !$0.isHiddenOrHasHiddenAncestor },
                         "The editor title and standard window buttons should stay visible as the pointer moves.")
         }
-        print("PASS the system editor titlebar stays visible above the preview and timeline")
+        print("PASS the single-row editor titlebar stays centered and visible without a separator")
     }
 
     private func verifyTimelineAppearance(in window: NSWindow, root: NSView, timeline: EditorTimeline) throws {

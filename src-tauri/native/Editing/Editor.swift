@@ -73,12 +73,9 @@ final class Editor: NSWindowController {
             backing: .buffered, defer: false
         )
         super.init(window: window)
-        window.title = L10n.text("editor.title")
-        if #available(macOS 26.0, *) {
-            // Keep the system toolbar window shape used by the other desktop windows.
-            window.toolbarStyle = .unified
-            window.toolbar = NSToolbar(identifier: "EditorTitlebar")
-        }
+        setCenteredWindowTitle(L10n.text("editor.title"), on: window, maximumTitleWidth: 400)
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
         window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
         window.acceptsMouseMovedEvents = true
@@ -335,7 +332,7 @@ final class Editor: NSWindowController {
             window.placeOnActiveScreen()
             let isKapRecording = url.deletingLastPathComponent() == RecordingLibrary.recordingsDirectory
                 && filename.hasPrefix("Kap2-")
-            window.title = isKapRecording ? String(filename.dropFirst(5)) : filename
+            setCenteredWindowTitle(isKapRecording ? String(filename.dropFirst(5)) : filename, on: window)
         }
         clearGIFTrial()
         showHoverFrame(at: nil)
