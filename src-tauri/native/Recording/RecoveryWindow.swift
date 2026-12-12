@@ -8,7 +8,7 @@ final class RecoveryWindow: NSWindowController {
     private let onStop: () -> Void
     private let onQuit: () -> Void
     private let list = NSStackView()
-    private let scroll = NSScrollView()
+    private let scroll = RecoveryScrollView()
     private let footer = NSTextField(wrappingLabelWithString: "")
     private let quit = Kap2ActionButton()
     private var localIssue: String?
@@ -46,6 +46,8 @@ final class RecoveryWindow: NSWindowController {
         document.translatesAutoresizingMaskIntoConstraints = false
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.verticalScroller?.controlSize = .small
         footer.textColor = .secondaryLabelColor
         footer.maximumNumberOfLines = 4
         quit.title = L10n.text("recovery.quit")
@@ -242,5 +244,14 @@ final class RecoveryWindow: NSWindowController {
         let proposed = CGRect(origin: origin, size: scroll.contentView.bounds.size)
         scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(proposed).origin)
         scroll.reflectScrolledClipView(scroll.contentView)
+    }
+}
+
+@MainActor
+private final class RecoveryScrollView: NSScrollView {
+    override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        // AppKit reapplies its preferred style when the system setting or input device changes.
+        set { super.scrollerStyle = .overlay }
     }
 }
