@@ -1,24 +1,40 @@
-# Kap2
+<p align="center">
+  <img src="src-tauri/icons/icon.png" width="88" alt="Kap2 app icon">
+</p>
 
-Kap2 is a macOS menu bar recorder for regions, windows, displays, cameras, and USB devices. Trim a recording, adjust its dimensions and frame rate, and export it as a video or animation. Agents can list windows, record, and export through the same `kap2` executable.
+<h1 align="center">Kap2</h1>
 
-Start with [AGENTS.md](AGENTS.md) for code entry points, contribution guidelines, and verification commands. The [architecture guide](docs/architecture.md) explains why the code is organized this way.
+<p align="center">A macOS menu bar screen recorder with a built-in editor.</p>
+
+<p align="center">
+  <a href="https://github.com/bubkoo/kap2/releases">Download Preview</a> ·
+  <a href="#install-and-record">Quick Start</a> ·
+  <a href="#use-kap2-through-cli-or-mcp">CLI &amp; MCP</a>
+</p>
+
+<p align="center">Apple Silicon · macOS 15+</p>
+
+![Kap2 editor showing a video preview, trim timeline, and export controls](docs/assets/kap2-editor.png)
 
 ## Install and record
 
-Kap2 requires Apple Silicon and macOS 15 or later. Repository members can download the `Kap2-macOS-arm64-preview` artifact from [macOS CI](https://github.com/bubkoo/kap2/actions/workflows/macos.yml), open the DMG, and drag Kap2 into Applications. To install from source, run `bash scripts/install-local.sh`.
+Download the Apple Silicon DMG from [GitHub Releases](https://github.com/bubkoo/kap2/releases), open it, and drag Kap2 into Applications. The current preview uses an ad hoc signature and may be blocked by macOS on first launch.
 
-1. Click Kap2 in the menu bar or press `⌥⇧R`. Grant screen recording access when prompted.
-2. Select a region, window, or display and click the red **Record** button. Desktop recording defaults to a three-second countdown.
-3. Click the menu bar icon to stop. Kap2 saves the original to `~/Movies/Kap2` and opens the editor.
+1. Click Kap2 in the menu bar or press `⌥⇧R` to open the recording toolbar. Grant screen recording access when prompted.
+2. Select a region, window, or display and click **Record**. Desktop recording starts after a three-second countdown by default.
+3. Click the menu bar icon to stop. Kap2 saves the original to `~/Movies/Kap2` and opens the editor. Drag the trim handles, choose an output format, and click **Convert**.
 
-Choose System Default, English, or Simplified Chinese in Preferences, then relaunch Kap2 to apply the change. The [desktop guide](docs/desktop.md) covers camera and USB recording, audio, export, plugins, and recovery.
+## Record, edit, and export
 
-AV1, WebM, and APNG exports require a separate FFmpeg installation. See the [export guide](docs/desktop.md#edit-and-export) for installation instructions and encoder requirements.
+Kap2 also records cameras and USB devices. Open an existing video to trim it, then adjust the output size and frame rate before exporting as MP4, GIF, WebM, or APNG.
+
+AV1, WebM, and APNG exports require a separate FFmpeg installation. See the [export guide](docs/desktop.md#edit-and-export) for setup and encoder requirements.
+
+Choose System Default, English, or Simplified Chinese in Preferences, then relaunch Kap2 to apply the change. The [desktop guide](docs/desktop.md) also covers audio, recording history, plugins, and recovery.
 
 ## Use Kap2 through CLI or MCP
 
-Enable **Allow Local Agent Access** in the Kap2 menu and grant Kap2 screen recording access in System Settings. Run the client under the same macOS account as Kap2. This example assumes Kap2 is installed at `/Applications/Kap2.app`.
+The bundled CLI and MCP can list windows, record a window, and export a time range. Enable **Allow Local Agent Access** in the Kap2 menu and grant screen recording access in System Settings. Run the client under the same macOS account as Kap2.
 
 ~~~sh
 kap2=/Applications/Kap2.app/Contents/MacOS/kap2
@@ -32,7 +48,7 @@ Register Kap2 with Codex, then open a new session to discover its tools.
 codex mcp add kap2 -- "$kap2" --mcp
 ~~~
 
-The [Agent Control Guide](docs/agent-control.md) covers window recording, time-range exports, status queries, retries, and configuration for other MCP clients.
+The [Agent Control Guide](docs/agent-control.md) covers recording, exports, status queries, retries, and configuration for other MCP clients.
 
 ## Develop and verify
 
@@ -52,4 +68,4 @@ npm run tauri dev
 | Check packaged CLI contracts and MCP handshakes | `npm run check:agent -- src-tauri/target/release/bundle/macos/kap2.app/Contents/MacOS/kap2 --offline` |
 | Install and start a local build | `bash scripts/install-local.sh` |
 
-`verify:native` runs the same tests as macOS CI and generates its media fixtures. See [Build and verification](docs/architecture.md#build-and-verification) for installer checks, system permissions, and live recording tests.
+`verify:native` runs the same tests as [macOS CI](https://github.com/bubkoo/kap2/actions/workflows/macos.yml) and generates its media fixtures. See [AGENTS.md](AGENTS.md) for code entry points and contribution guidelines, and the [architecture guide](docs/architecture.md#build-and-verification) for build and verification details.
