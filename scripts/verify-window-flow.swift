@@ -717,7 +717,7 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
         print("PASS history thumbnails, video outline, and metadata follow light and dark window appearances")
         print("PASS Space plays, pauses, and restarts history video with thumbnail focus or a collapsed list")
         print("PASS Recording History previews beside 16:9 rows and resizes and collapses the list")
-        print("PASS Export History keeps symmetric card margins and a scrollbar at the window edge")
+        print("PASS Export History keeps symmetric card margins and a small scrollbar at the window edge")
         print("PASS export actions stay right-aligned with long and short names, resizing, scrolling, and job progress")
     }
 
@@ -836,6 +836,9 @@ private final class WindowFlowCheck: NSObject, NSApplicationDelegate {
             for style in [NSScroller.Style.overlay, .legacy] {
                 scroll.scrollerStyle = style
                 root.layoutSubtreeIfNeeded()
+                let smallWidth = NSScroller.scrollerWidth(for: .small, scrollerStyle: style)
+                try require(scroller.controlSize == .small && abs(scroller.frame.width - smallWidth) < 1,
+                            "\(window.title) did not use the system's small vertical scroller size.")
                 for row in [0, table.numberOfRows - 1] {
                     table.scrollRowToVisible(row)
                     guard let card = table.view(atColumn: 0, row: row, makeIfNecessary: true) else {

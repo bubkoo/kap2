@@ -72,7 +72,7 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onShortcut: ((UUID, NSEvent) -> Bool)?
 
     init(rowHeight: CGFloat, spacing: CGFloat, topInset: CGFloat, selectsFirstRow: Bool = false,
-         rowAspectRatio: CGFloat? = nil, scrollerSize: NSControl.ControlSize = .regular) {
+         rowAspectRatio: CGFloat? = nil) {
         self.selectsFirstRow = selectsFirstRow
         self.rowAspectRatio = rowAspectRatio
         super.init(frame: .zero)
@@ -93,7 +93,7 @@ final class HistoryTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scroll.documentView = table
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
-        scroll.verticalScroller?.controlSize = scrollerSize
+        scroll.verticalScroller?.controlSize = .small
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.isHidden = true
         message.textColor = .secondaryLabelColor

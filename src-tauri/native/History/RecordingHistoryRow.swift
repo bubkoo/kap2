@@ -23,6 +23,12 @@ final class RecordingHistoryRow: HistoryRow {
 
     required init?(coder: NSCoder) { nil }
 
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        let rect = cursorHitRect
+        if !rect.isEmpty { addCursorRect(rect, cursor: .pointingHand) }
+    }
+
     func configure(id: UUID, name: String, image: NSImage?) {
         entryID = id
         poster.image = image

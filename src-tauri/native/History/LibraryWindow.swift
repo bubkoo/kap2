@@ -11,7 +11,7 @@ final class LibraryWindow: NSWindowController {
     private let library: RecordingLibrary
     private let onOpen: (URL) -> Void
     private let list = HistoryTable(rowHeight: 90, spacing: LibraryWindow.thumbnailSpacing, topInset: 0, selectsFirstRow: true,
-                                    rowAspectRatio: RecordingHistoryRow.aspectRatio, scrollerSize: .small)
+                                    rowAspectRatio: RecordingHistoryRow.aspectRatio)
     private let split = NSSplitViewController()
     private let playerPreview = RecordingHistoryPreview(frame: .zero)
     private lazy var previewPane = makePreviewPane()
