@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -15,6 +15,7 @@ assert.ok(executable && (offline ? !app && !media : launcher && app && media),
 
 const domain = 'com.bubkoo.kap2'
 const key = 'allowLocalAgentAccess'
+const appVersion = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8')).version
 const recordingID = randomUUID().toUpperCase()
 const recoveryFolder = join(homedir(), 'Movies', 'Kap2', '.recovery', recordingID)
 const output = offline ? null : join(realpathSync(dirname(dirname(app))), 'agent-recording.mp4')
@@ -138,6 +139,7 @@ async function verifyMCP(initializeParams, initializeID, verifyTransitions = fal
     const server = await request('initialize', initializeParams)
     assert.equal(server.protocolVersion, initializeParams.protocolVersion)
     assert.equal(server.serverInfo.name, 'Kap2')
+    assert.equal(server.serverInfo.version, appVersion)
     send({ method: 'notifications/initialized' })
 
     const { tools } = await request('tools/list')

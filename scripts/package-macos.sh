@@ -7,7 +7,7 @@ mode=${1:-preview}
 bundles=app,dmg
 local_fingerprint=
 case "$mode" in
-  preview)
+  preview|unsigned)
     unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
     export APPLE_SIGNING_IDENTITY=-
     ;;
@@ -28,7 +28,7 @@ case "$mode" in
     [[ -r "$APPLE_API_KEY_PATH" ]]
     ;;
   *)
-    printf 'Usage: bash scripts/package-macos.sh [preview|local|release]\n' >&2
+    printf 'Usage: bash scripts/package-macos.sh [unsigned|preview|local|release]\n' >&2
     exit 2
     ;;
 esac

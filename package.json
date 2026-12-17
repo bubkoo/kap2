@@ -8,9 +8,10 @@
     "dev": "vite",
     "prebuild": "node scripts/localizations.mjs",
     "build": "tsc && vite build",
-    "check": "npm run check:localization && tsc --noEmit",
+    "check": "npm run check:version && npm run check:localization && tsc --noEmit",
     "check:agent": "node scripts/verify-agent-control.mjs",
     "check:localization": "node scripts/localizations.mjs --check",
+    "check:version": "node scripts/version.mjs check",
     "verify:native": "python3 scripts/verify-native.py",
     "preview": "vite preview",
     "tauri": "tauri"

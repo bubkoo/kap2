@@ -7,7 +7,7 @@
 <p align="center">A macOS menu bar screen recorder with a built-in editor.</p>
 
 <p align="center">
-  <a href="https://github.com/bubkoo/kap2/releases">Download Preview</a> ·
+  <a href="https://github.com/bubkoo/kap2/releases">Download</a> ·
   <a href="#install-and-record">Quick Start</a> ·
   <a href="#use-kap2-through-cli-or-mcp">CLI &amp; MCP</a>
 </p>
@@ -20,7 +20,7 @@
 
 ## Install and record
 
-Download the Apple Silicon DMG from [GitHub Releases](https://github.com/bubkoo/kap2/releases), open it, and drag Kap2 into Applications. The current preview uses an ad hoc signature and may be blocked by macOS on first launch.
+Download the Apple Silicon DMG from [GitHub Releases](https://github.com/bubkoo/kap2/releases), open it, and drag Kap2 into Applications. Releases use an ad hoc signature and may be blocked by macOS on first launch. Because the signature changes between builds, macOS asks for Screen Recording access again after an update.
 
 1. Click Kap2 in the menu bar or press `⌥⇧R` to open the recording toolbar. Grant screen recording access when prompted.
 2. Select a region, window, or display and click **Record**. Desktop recording starts after a three-second countdown by default.
